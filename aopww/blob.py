@@ -13,7 +13,7 @@ BLOB_SIZE = 0xA000          # the AOP takes the model in a buffer of this size (
 
 
 def frontend_params():
-    """Front-end settings (the attribute names vtengine.FrontEnd reads)."""
+    """Front-end settings (the attribute names engine.FrontEnd reads)."""
     return SimpleNamespace(sample_rate=16000, hop=160, win=400, preemph=0.97, remove_dc=True, hamming=True,
                            no_dct=False, power=True, n_mel=13, f_lo=0.0, f_hi=8000.0, warp=1.0, min_bw=0.0,
                            n_cep=13, lifter=22, floor=0.0)

@@ -12,19 +12,22 @@ nothing listens until one comes. SIGHUP loads the model again (aopww install sen
 $XDG_RUNTIME_DIR/aopww/quiet exists detections are printed but the action is not run (aopww selftest and record).
 Closing the device stops the AOP listening, so stopping this service stops the wake word.
 
-The second check (AOP_WAKEWORD_CHECK): while the Mac is awake the listener records the low-power microphone (the
-lpai capture PCM) into a few seconds of memory, and at each detection scores that audio again on the CPU with the
-same model (aopww/check.py); a detection that fails is printed but its action is not run. Recording the microphone
-is a capture like any other, so it only runs where it is shown: "auto" (the default) records when the kernel draws
-its low-power microphone indicator for this PCM (capture_privacy_indicator reads "kernel"), "on" records anyway (the
-desktop then shows it from capture_active), "off" never. A detection that woke the Mac from sleep has no audio
-from before it, and stands unchecked. Audio is kept in memory only, never written.
+The second check (AOP_WAKEWORD_CHECK): while a model listens and the Mac is awake, the listener records the
+low-power microphone (the lpai capture PCM) into a few seconds of memory, and at each detection scores that audio
+again on the CPU with the same model (aopww/check.py); a detection that fails is printed but its action is not run.
+Recording the microphone is a capture like any other, so it only runs where it is shown: "auto" (the default)
+records only while the kernel shows its low-power microphone indicator for this PCM (capture_privacy_indicator
+reads "kernel"; watched, and recording pauses when it reads anything else), "on" records anyway (the desktop then
+shows it from capture_active), "off" never. While it records, the lpai PCM is busy for other programs. A detection
+with no unbroken audio from before it (it woke the Mac, or recording paused) stands unchecked. Audio is kept in
+memory only, never written.
 
 Needs only Python's standard library; the second check also needs numpy.
 """
 import errno
 import json
 import os
+import select
 import signal
 import struct
 import collections
@@ -42,7 +45,7 @@ ACTION = os.environ.get("AOP_WAKEWORD_ACTION") or "aop-wake-action"
 GAP = float(os.environ.get("AOP_WAKEWORD_GAP", "2"))
 # struct Event (Documentation/ABI/testing/dev-aop-voicetrigger): boottime ns, AOP time us, start sample, score bits
 EVENT = struct.Struct("<QQQfI")
-CHECK = os.environ.get("AOP_WAKEWORD_CHECK", "auto")
+CHECK = os.environ.get("AOP_WAKEWORD_CHECK", "auto")       # auto, on or off; anything else is off
 MARGIN = float(os.environ.get("AOP_WAKEWORD_CHECK_MARGIN", "0"))
 # The audio scored: this long, ending this long after the detection reached us.
 WINDOW = 6.0
@@ -77,21 +80,21 @@ def phrase():
 
 
 def load(fd):
-    """Gives the AOP the active model; returns whether it listens."""
+    """Gives the AOP the active model; returns the model it listens with, or None."""
     path = model_path()
     try:
         with open(path, "rb") as f:
             model = f.read()
     except OSError:
         log(f"no model at {path}: not listening (aopww install NAME)")
-        return False
+        return None
     try:
         os.write(fd, model)
     except OSError as e:
         log(f"model {path} ({len(model)} bytes) not taken: {e.strerror}")
-        return False
+        return None
     log(f"listening for {phrase()!r} ({len(model)} byte model)")
-    return True
+    return model
 
 
 def lib_dir():
@@ -135,30 +138,46 @@ def boottime():
 
 
 class Ring:
-    """The last seconds of the low-power microphone: blocks of raw S16_LE frames, each with the boot time it came."""
+    """The last seconds of the low-power microphone: blocks of raw S16_LE frames, each with the boot time it came.
+
+    Only an unbroken run is kept: a block that comes later than its length after the one before (a sleep, a stalled
+    recorder) starts the run again, so that a window never joins audio from either side of a gap."""
+
+    SLACK = 0.5
 
     def __init__(self, frame_bytes, rate=16000, keep=KEEP):
         self.frame_bytes, self.rate, self.keep = frame_bytes, rate, keep
         self.blocks = collections.deque()
         self.since = None           # boot time the unbroken run of blocks began
-        self.lock = threading.Lock()
+        self.cv = threading.Condition()
 
     def add(self, data, t):
-        with self.lock:
+        span = len(data) / self.frame_bytes / self.rate
+        with self.cv:
+            if self.blocks and t - self.blocks[-1][0] > span + self.SLACK:
+                self.blocks.clear()
+                self.since = None
             if self.since is None:
-                self.since = t - len(data) / self.frame_bytes / self.rate
+                self.since = t - span
             self.blocks.append((t, data))
             while self.blocks and self.blocks[0][0] < t - self.keep:
                 self.blocks.popleft()
+            self.cv.notify_all()
 
     def reset(self):
-        with self.lock:
+        with self.cv:
             self.blocks.clear()
             self.since = None
+            self.cv.notify_all()
+
+    def wait_until(self, t, timeout):
+        """Waits up to `timeout` seconds for audio up to boot time `t`; returns whether it came."""
+        with self.cv:
+            return self.cv.wait_for(lambda: bool(self.blocks) and self.blocks[-1][0] >= t, timeout)
 
     def window(self, end, seconds):
         """The bytes of the `seconds` before boot time `end`, or None when the run does not reach back that far."""
-        with self.lock:
+        with self.cv:
             if self.since is None or self.since > end - seconds:
                 return None
             got = [d for t, d in self.blocks if t <= end + 0.05]
@@ -167,46 +186,109 @@ class Ring:
         return data[-n:] if len(data) >= n else None
 
     def latest(self):
-        with self.lock:
+        with self.cv:
             return self.blocks[-1][0] if self.blocks else None
 
 
+class Indicator:
+    """The lpai PCM's capture_privacy_indicator, watched with POLLPRI: recording only while it reads "kernel"."""
+
+    def __init__(self, path):
+        self.path, self.fd = path, None
+        try:
+            self.fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        except OSError:
+            pass
+
+    def value(self):
+        if self.fd is None:
+            return "absent"
+        try:
+            return os.pread(self.fd, 64, 0).decode(errors="replace").strip()
+        except OSError:
+            return "absent"
+
+    def shown(self):
+        return self.value() == "kernel"
+
+
 class PreRoll(threading.Thread):
-    """Records the lpai PCM into a Ring for as long as the listener runs; restarts the recorder if it stops."""
+    """Records the lpai PCM into a Ring while a model listens; with an indicator to follow, only while it is shown."""
 
     CHANNELS = 3
 
-    def __init__(self, card, dev):
+    def __init__(self, card, dev, indicator=None):
         super().__init__(daemon=True)
-        self.card, self.dev = card, dev
+        self.card, self.dev, self.indicator = card, dev, indicator
         self.ring = Ring(2 * self.CHANNELS)
+        self.stopping = threading.Event()
+        self.proc = None
+
+    def stop(self):
+        self.stopping.set()
+        p = self.proc
+        if p and p.poll() is None:
+            p.terminate()
+
+    def _wait_indicator(self):
+        """Waits until the indicator is shown, or the recorder is stopped; returns whether to record."""
+        poller = select.poll()
+        poller.register(self.indicator.fd, select.POLLPRI | select.POLLERR)
+        said = False
+        while not self.stopping.is_set():
+            if self.indicator.shown():
+                return True
+            if not said:
+                log(f"second check paused: the indicator reads {self.indicator.value()!r}, not 'kernel'")
+                said = True
+            poller.poll(1000)
+        return False
 
     def run(self):
         cmd = ["arecord", "-q", "-D", f"hw:{self.card},{self.dev}", "-f", "S16_LE", "-r", "16000",
                "-c", str(self.CHANNELS), "-t", "raw", "-"]
         block = 800 * self.ring.frame_bytes                      # 50 ms
-        while True:
+        while not self.stopping.is_set():
+            if self.indicator and not self._wait_indicator():
+                break
             try:
-                p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                self.proc = p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             except OSError as e:
                 log(f"second check off: {e.strerror} running arecord")
                 return
-            while True:
-                data = p.stdout.read(block)
-                if not data:
+            poller = select.poll()
+            poller.register(p.stdout, select.POLLIN | select.POLLHUP)
+            if self.indicator:
+                poller.register(self.indicator.fd, select.POLLPRI | select.POLLERR)
+            while not self.stopping.is_set():
+                ready = dict(poller.poll(1000))
+                if self.indicator and (self.indicator.fd in ready or not ready) and not self.indicator.shown():
+                    log(f"second check paused: the indicator now reads {self.indicator.value()!r}")
                     break
-                self.ring.add(data, boottime())
+                if p.stdout.fileno() in ready:
+                    data = p.stdout.read(block)
+                    if not data:
+                        break
+                    self.ring.add(data, boottime())
+            if p.poll() is None:
+                p.terminate()
             p.wait()
             self.ring.reset()
-            time.sleep(2)
+            self.stopping.wait(2)                                # an arecord that failed: try again shortly
 
 
 class Checker:
-    """The second check, if it runs here: check(t) -> True (stands), False (rejected) or None (not checked)."""
+    """The second check, if it runs here: check(t) -> True (stands), False (rejected) or None (not checked).
+
+    It records only while a model listens (follow(True)), and in "auto" mode only while the kernel shows the
+    low-power microphone's indicator."""
 
     def __init__(self, mode=CHECK):
         self.preroll = self.np = self.check = None
-        if mode == "off":
+        self.pcm = None
+        if mode not in ("auto", "on", "off"):
+            log(f"second check off: AOP_WAKEWORD_CHECK={mode!r} is not auto, on or off")
+        if mode not in ("auto", "on"):
             return
         pcm = lpai_pcm()
         if not pcm:
@@ -227,17 +309,30 @@ class Checker:
             log(f"second check off: {e}")
             return
         self.np, self.check, self.engine = numpy, check, engine
-        self.preroll = PreRoll(card, dev)
-        self.preroll.start()
-        shown = "the kernel's indicator" if ind == "kernel" else "no kernel indicator: capture_active only"
-        log(f"second check on: recording hw:{card},{dev} into {KEEP:.0f} s of memory ({shown})")
+        self.pcm, self.follow_indicator = (card, dev), mode != "on"
+
+    def follow(self, listening):
+        """Records while `listening`, stops when not."""
+        if not self.pcm:
+            return
+        if listening and not self.preroll:
+            card, dev = self.pcm
+            ind = None
+            if self.follow_indicator:
+                ind = Indicator(f"/sys/class/sound/pcmC{card}D{dev}c/capture_privacy_indicator")
+            self.preroll = PreRoll(card, dev, ind)
+            self.preroll.start()
+            shown = "while the kernel's indicator shows it" if ind else "no kernel indicator: capture_active only"
+            log(f"second check on: recording hw:{card},{dev} into {KEEP:.0f} s of memory ({shown})")
+        elif not listening and self.preroll:
+            self.preroll.stop()
+            self.preroll = None
+            log("second check stopped: no model listens")
 
     def __call__(self, t, model):
         if not self.preroll:
             return None
-        deadline = time.monotonic() + 2.0
-        while (self.preroll.ring.latest() or 0) < t + AFTER and time.monotonic() < deadline:
-            time.sleep(0.05)
+        self.preroll.ring.wait_until(t + AFTER, 2.0)
         data = self.preroll.ring.window(t + AFTER, WINDOW)
         if data is None:
             log("second-check skipped: no audio from before the detection (it woke the Mac, or recording restarted)")
@@ -254,36 +349,43 @@ class Checker:
         return ok
 
 
-def read_model():
-    try:
-        with open(model_path(), "rb") as f:
-            return f.read()
-    except OSError:
-        return b""
-
-
 def main():
     try:
-        fd = os.open(DEV, os.O_RDWR | os.O_CLOEXEC)
+        fd = os.open(DEV, os.O_RDWR | os.O_CLOEXEC | os.O_NONBLOCK)
     except OSError as e:
         # A kernel without the voice trigger: nothing to do (the unit is skipped then anyway).
         log(f"{DEV}: {e.strerror}")
         sys.exit(0 if e.errno == errno.ENOENT else 1)
-    # Without a model the read below just waits; aopww install's SIGHUP loads one. The handler must interrupt the
-    # blocked read so that it runs at once.
-    signal.signal(signal.SIGHUP, lambda *_: load(fd))
-    signal.siginterrupt(signal.SIGHUP, True)
-    load(fd)
+    # Without a model nothing is read; aopww install's SIGHUP loads one. The signal only wakes the loop below
+    # (through the wakeup pipe), which loads the model itself.
+    wake_r, wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    signal.set_wakeup_fd(wake_w)
+    signal.signal(signal.SIGHUP, lambda *_: None)
     checker = Checker()
+    model = load(fd)
+    checker.follow(model is not None)
     last = 0.0
     while True:
-        buf = os.read(fd, EVENT.size * 16)
+        try:
+            ready, _, _ = select.select([fd, wake_r], [], [])
+        except InterruptedError:
+            continue
+        if wake_r in ready:
+            if signal.SIGHUP in os.read(wake_r, 64):
+                model = load(fd)
+                checker.follow(model is not None)
+        if fd not in ready:
+            continue
+        try:
+            buf = os.read(fd, EVENT.size * 16)
+        except BlockingIOError:
+            continue
         for t, aop_us, start, score in events(buf):
             log(f"detection score={score:.3f} start={start} aop_us={aop_us}")
             if t - last < GAP:
                 continue
             last = t
-            if checker(t, read_model()) is False or os.path.exists(QUIET):
+            if checker(t, model) is False or os.path.exists(QUIET):
                 continue
             subprocess.Popen([ACTION, f"{score:.2f}", phrase()])
 

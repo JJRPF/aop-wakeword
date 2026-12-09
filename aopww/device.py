@@ -285,6 +285,7 @@ def selftest(project, n=8, gap=4.0, seed=None, volume=None, sink_volume=0.6, log
         if sink_volume and old_volume is not None:
             _sink_volume(old_volume)
         hold.__exit__(None, None, None)
+        shutil.rmtree(tmp, ignore_errors=True)
     pos = [r for r in results if r["kind"] == "pos"]
     neg = [r for r in results if r["kind"] == "neg"]
     return {"tested": project.slug, "boot_default": (active() or {}).get("slug"),

@@ -34,7 +34,7 @@ install-runtime:
 		install -Dm644 /dev/stdin $(DESTDIR)$(USERUNITDIR)/aop-wakeword.service
 	install -Dm644 system/70-aop-voicetrigger.rules $(DESTDIR)$(UDEVRULESDIR)/70-aop-voicetrigger.rules
 	install -d $(DESTDIR)$(LIBDIR)/aopww
-	: > $(DESTDIR)$(LIBDIR)/aopww/__init__.py
+	install -m644 /dev/null $(DESTDIR)$(LIBDIR)/aopww/__init__.py
 	install -m644 aopww/engine.py aopww/check.py $(DESTDIR)$(LIBDIR)/aopww/
 
 install: install-runtime

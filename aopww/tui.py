@@ -309,7 +309,7 @@ class AopwwTui(App):
                 self.view_thr = self.scorer.threshold
                 self.seen = self.mic.total if self.mic else 0
                 self.log_line(f"decoder loaded from {path} (threshold {self.scorer.threshold:.2f})")
-            except Exception as e:                       # Apple's model parses too, but be safe
+            except Exception as e:                       # a model the engine cannot read: show no score
                 self.scorer = None
                 self.log_line(f"[red]decoder: {e}[/red]")
 

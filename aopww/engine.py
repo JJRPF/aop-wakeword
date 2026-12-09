@@ -6,7 +6,7 @@ Reads a CBLOB v1 model (the format aop-voicetrigger configure accepts) and runs 
 the AOP runs: MFCC front end, 19-frame context, small quantized DNN, keyword HMM against a
 background state, and the length-normalized score that is compared with the trigger threshold.
 
-  vtengine.py MODEL.bin AUDIO.(wav|npy) [...]    print the best score and whether it would fire
+  python -m aopww.engine MODEL.bin AUDIO.(wav|npy) [...]    print the best score and whether it would fire
 """
 import struct
 import sys
@@ -252,7 +252,9 @@ class Detector:
         return float(v / dur) if self.b.normalize else float(v)
 
 
-def run(b: Blob, pcm, trace=False):
+def run(b: Blob, pcm, trace=False, since=0):
+    """The best score (and its frame) on 16 kHz int16 `pcm`, and the hits. Frames before `since` are run, for the
+    detector's state, but their scores are not counted."""
     feats = mfcc(b, pcm)
     det = Detector(b)
     best, best_t, hits = -1e30, None, []
@@ -266,7 +268,7 @@ def run(b: Blob, pcm, trace=False):
             continue
         if trace:
             print(f"{t/100:7.2f}s {sc:8.3f}")
-        if sc > best:
+        if sc > best and t >= since:
             best, best_t = sc, t
         if sc > b.threshold and t - last_hit > b.refractory_s * b.frames_per_second():
             hits.append((t, sc))

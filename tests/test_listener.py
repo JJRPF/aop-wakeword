@@ -124,6 +124,37 @@ class Listener(unittest.TestCase):
             r.add(bytes([i, 0]), i / 10)
         self.assertLessEqual(len(r.blocks), 11)
 
+    def test_a_gap_in_the_audio_starts_the_run_again(self):
+        r = self.m.Ring(frame_bytes=2, rate=10, keep=100)
+        for i in range(1, 31):
+            r.add(bytes([i, 0]), i / 10)
+        r.add(b"\x63\x00", 8.0)                                     # 5 s later: a sleep, or a stalled recorder
+        self.assertIsNone(r.window(8.0, 1.0))                       # nothing from before the gap is joined on
+        self.assertEqual(r.window(8.0, 0.1), b"\x63\x00")
+
+    def test_the_ring_waits_for_audio_up_to_a_time(self):
+        r = self.m.Ring(frame_bytes=2, rate=10, keep=100)
+        r.add(b"\x01\x00", 1.0)
+        self.assertTrue(r.wait_until(0.5, 0))
+        self.assertFalse(r.wait_until(2.0, 0.01))
+
+    def test_the_indicator_is_read_again_each_time(self):
+        path = os.path.join(tempfile.mkdtemp(), "capture_privacy_indicator")
+        with open(path, "w") as f:
+            f.write("kernel\n")
+        ind = self.m.Indicator(path)
+        self.assertTrue(ind.shown())
+        with open(path, "w") as f:
+            f.write("none\n")
+        self.assertFalse(ind.shown())
+        self.assertEqual(self.m.Indicator(os.path.join(os.path.dirname(path), "missing")).value(), "absent")
+
+    def test_nothing_records_until_a_model_listens(self):
+        c = self.m.Checker("off")
+        c.pcm, c.follow_indicator = None, False
+        c.follow(True)
+        self.assertIsNone(c.preroll)
+
     def test_the_second_check_can_be_switched_off(self):
         c = self.m.Checker("off")
         self.assertIsNone(c.preroll)

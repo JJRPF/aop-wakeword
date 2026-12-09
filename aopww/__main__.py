@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""aopww: make a wake word for the AOP of a 14" MacBook Pro M2 Pro (J414s) under Aurora Linux, and run it.
+"""aopww: make a wake word for a Mac's AOP ("Always-on" Processor) under Aurora Linux, and run it. Tested on J414s.
 
 Every command prints its result on stdout (--json for JSON; progress goes to stderr) and exits non-zero on failure,
 so an agent can drive the whole thing. The usual path:

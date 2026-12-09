@@ -13,7 +13,8 @@ if [ ! -x "$H/venv/bin/python" ]; then
 fi
 VIRTUAL_ENV=$H/venv uv pip install -q --index-strategy unsafe-best-match \
   --extra-index-url https://download.pytorch.org/whl/cpu numpy scipy soundfile torch piper-tts textual
-ln -sf "$T/bin/aopww" "$HOME/.local/bin/aopww"
+# A checkout gets its own command; an installed package already has /usr/bin/aopww.
+[ "$(command -v aopww)" = /usr/bin/aopww ] || ln -sf "$T/bin/aopww" "$HOME/.local/bin/aopww"
 
 # Piper voices: eight English voices, several of them multi-speaker (hundreds of speakers in all)
 BASE=https://huggingface.co/rhasspy/piper-voices/resolve/main/en

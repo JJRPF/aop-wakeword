@@ -10,6 +10,7 @@ import json
 import os
 import random
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -141,6 +142,7 @@ def session_here(project, n, source=None, seed=None, out=None):
         w("\n  Stopped.\n")
     finally:
         hold.__exit__(None, None, None)
+        shutil.rmtree(tmp, ignore_errors=True)     # the takes are kept in `out` only
     results.sort(key=lambda r: r["take"])
     with open(os.path.join(out, "index.jsonl"), "w") as f:
         for r in results:
@@ -173,10 +175,8 @@ def summarize(project, out, results, live):
 
 
 def _armed_is(project):
-    try:
-        return json.load(open("/var/lib/aurora-aop/active.json")).get("slug") == project.slug
-    except (OSError, ValueError):
-        return False
+    from . import device
+    return (device.active() or {}).get("slug") == project.slug
 
 
 def _hypr_exec(cmd):
