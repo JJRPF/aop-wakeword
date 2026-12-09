@@ -138,6 +138,38 @@ class Listener(unittest.TestCase):
         self.assertTrue(r.wait_until(0.5, 0))
         self.assertFalse(r.wait_until(2.0, 0.01))
 
+    def test_a_recording_that_stopped_short_of_the_detection_gives_no_window(self):
+        r = self.m.Ring(frame_bytes=2, rate=10, keep=100)
+        for i in range(1, 101):                                     # t = 0.1 .. 10.0
+            r.add(bytes([i % 256, 0]), i / 10)
+        self.assertIsNotNone(r.window(10.0, 6.0))
+        self.assertIsNone(r.window(12.0, 6.0))                      # nothing after t = 10: stale audio only
+
+    def test_a_detection_with_no_audio_up_to_it_is_not_checked(self):
+        c = self.m.Checker("off")
+        ring = self.m.Ring(frame_bytes=6, rate=16000, keep=10)
+        ring.add(b"\0" * 6 * 1600, 1.0)
+        c.preroll = type("P", (), {"ring": ring})()
+        self.assertIsNone(c(5.0, b"CBLOB"))
+
+    def test_a_closed_indicator_reads_absent(self):
+        path = os.path.join(tempfile.mkdtemp(), "capture_privacy_indicator")
+        with open(path, "w") as f:
+            f.write("kernel\n")
+        ind = self.m.Indicator(path)
+        ind.close()
+        ind.close()
+        self.assertEqual(ind.value(), "absent")
+
+    def test_the_recorder_backs_off_and_tries_the_next_format(self):
+        p = self.m.PreRoll(0, 0)
+        self.assertEqual(p.FORMATS[p.fmt][0], "S16_LE")
+        waits = []
+        p.stopping.wait = lambda t: waits.append(t)
+        for _ in range(6):
+            p._pause("test")
+        self.assertEqual(waits, [60, 120, 240, 480, 900, 900])
+
     def test_the_indicator_is_read_again_each_time(self):
         path = os.path.join(tempfile.mkdtemp(), "capture_privacy_indicator")
         with open(path, "w") as f:

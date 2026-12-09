@@ -180,6 +180,8 @@ class Ring:
         with self.cv:
             if self.since is None or self.since > end - seconds:
                 return None
+            if self.blocks[-1][0] < end - 0.1:                 # the recording stopped short of `end`
+                return None
             got = [d for t, d in self.blocks if t <= end + 0.05]
         data = b"".join(got)
         n = int(seconds * self.rate) * self.frame_bytes
@@ -211,11 +213,22 @@ class Indicator:
     def shown(self):
         return self.value() == "kernel"
 
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
 
 class PreRoll(threading.Thread):
-    """Records the lpai PCM into a Ring while a model listens; with an indicator to follow, only while it is shown."""
+    """Records the lpai PCM into a Ring while a model listens; with an indicator to follow, only while it is shown.
+
+    The PCM is read as S16_LE, or S32_LE where it offers only that (kept as its upper 16 bits). A recording that
+    cannot start, or that loses the indicator, is tried again after a back-off that grows to 15 minutes: closing the
+    PCM sets its indicator back, so retrying at once would open and close the microphone over and over."""
 
     CHANNELS = 3
+    FORMATS = (("S16_LE", 2), ("S32_LE", 4))
+    BACKOFF = (60, 900)
 
     def __init__(self, card, dev, indicator=None):
         super().__init__(daemon=True)
@@ -223,12 +236,15 @@ class PreRoll(threading.Thread):
         self.ring = Ring(2 * self.CHANNELS)
         self.stopping = threading.Event()
         self.proc = None
+        self.fmt = 0
+        self.backoff = self.BACKOFF[0]
 
     def stop(self):
         self.stopping.set()
         p = self.proc
         if p and p.poll() is None:
             p.terminate()
+        self.join(5)
 
     def _wait_indicator(self):
         """Waits until the indicator is shown, or the recorder is stopped; returns whether to record."""
@@ -244,48 +260,84 @@ class PreRoll(threading.Thread):
             poller.poll(1000)
         return False
 
-    def run(self):
-        cmd = ["arecord", "-q", "-D", f"hw:{self.card},{self.dev}", "-f", "S16_LE", "-r", "16000",
+    def _pause(self, why):
+        log(f"second check paused for {self.backoff} s: {why}")
+        self.ring.reset()
+        self.stopping.wait(self.backoff)
+        self.backoff = min(self.backoff * 2, self.BACKOFF[1])
+
+    def _record(self):
+        """One arecord run; returns why it ended (None when stopped), and whether it got any audio."""
+        name, width = self.FORMATS[self.fmt]
+        cmd = ["arecord", "-q", "-D", f"hw:{self.card},{self.dev}", "-f", name, "-r", "16000",
                "-c", str(self.CHANNELS), "-t", "raw", "-"]
-        block = 800 * self.ring.frame_bytes                      # 50 ms
-        while not self.stopping.is_set():
-            if self.indicator and not self._wait_indicator():
-                break
-            try:
-                self.proc = p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            except OSError as e:
-                log(f"second check off: {e.strerror} running arecord")
-                return
-            poller = select.poll()
-            poller.register(p.stdout, select.POLLIN | select.POLLHUP)
-            if self.indicator:
-                poller.register(self.indicator.fd, select.POLLPRI | select.POLLERR)
+        try:
+            self.proc = p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except OSError as e:
+            return f"{e.strerror} running arecord", False
+        frame = width * self.CHANNELS
+        rest, got, why = b"", False, None
+        poller = select.poll()
+        poller.register(p.stdout.fileno(), select.POLLIN | select.POLLHUP)
+        if self.indicator:
+            poller.register(self.indicator.fd, select.POLLPRI | select.POLLERR)
+        try:
             while not self.stopping.is_set():
                 ready = dict(poller.poll(1000))
-                if self.indicator and (self.indicator.fd in ready or not ready) and not self.indicator.shown():
-                    log(f"second check paused: the indicator now reads {self.indicator.value()!r}")
+                if self.indicator and not self.indicator.shown():
+                    why = f"the indicator now reads {self.indicator.value()!r}"
                     break
-                if p.stdout.fileno() in ready:
-                    data = p.stdout.read(block)
-                    if not data:
-                        break
+                if p.stdout.fileno() not in ready:
+                    continue
+                data = os.read(p.stdout.fileno(), 65536)        # what is there: never blocks after POLLIN
+                if not data:
+                    err = p.stderr.read().decode(errors="replace").strip()
+                    why = f"arecord ended ({err or 'no message'})"
+                    break
+                data, rest = rest + data, b""
+                cut = len(data) - len(data) % frame
+                data, rest = data[:cut], data[cut:]
+                if width == 4:                                  # the upper 16 bits of each S32_LE sample
+                    data = bytes(b for i in range(0, len(data), 4) for b in data[i + 2:i + 4])
+                if data:
+                    got = True
                     self.ring.add(data, boottime())
+        finally:
             if p.poll() is None:
                 p.terminate()
             p.wait()
-            self.ring.reset()
-            self.stopping.wait(2)                                # an arecord that failed: try again shortly
+            self.proc = None
+        return why, got
+
+    def run(self):
+        try:
+            while not self.stopping.is_set():
+                if self.indicator and not self._wait_indicator():
+                    break
+                started = time.monotonic()
+                why, got = self._record()
+                if why is None:
+                    break
+                if not got and self.fmt + 1 < len(self.FORMATS):
+                    self.fmt += 1                               # try the next sample format at once
+                    continue
+                if got and time.monotonic() - started > self.BACKOFF[0]:
+                    self.backoff = self.BACKOFF[0]
+                self._pause(why)
+        finally:
+            if self.indicator:
+                self.indicator.close()
 
 
 class Checker:
-    """The second check, if it runs here: check(t) -> True (stands), False (rejected) or None (not checked).
+    """The second check, if it runs here: check(t, model, prev) -> True (stands), False (rejected) or None (not checked).
 
     It records only while a model listens (follow(True)), and in "auto" mode only while the kernel shows the
     low-power microphone's indicator."""
 
     def __init__(self, mode=CHECK):
         self.preroll = self.np = self.check = None
-        self.pcm = None
+        self.pcm, self.mode = None, mode
         if mode not in ("auto", "on", "off"):
             log(f"second check off: AOP_WAKEWORD_CHECK={mode!r} is not auto, on or off")
         if mode not in ("auto", "on"):
@@ -293,11 +345,6 @@ class Checker:
         pcm = lpai_pcm()
         if not pcm:
             log("second check off: no low-power microphone (lpai) PCM")
-            return
-        card, dev, ind = pcm
-        if mode != "on" and ind != "kernel":
-            log(f"second check off: hw:{card},{dev} has no kernel indicator ({ind}); AOP_WAKEWORD_CHECK=on records "
-                "it anyway, for a desktop that shows capture_active")
             return
         lib = lib_dir()
         try:
@@ -309,7 +356,7 @@ class Checker:
             log(f"second check off: {e}")
             return
         self.np, self.check, self.engine = numpy, check, engine
-        self.pcm, self.follow_indicator = (card, dev), mode != "on"
+        self.pcm = pcm[:2]
 
     def follow(self, listening):
         """Records while `listening`, stops when not."""
@@ -318,8 +365,13 @@ class Checker:
         if listening and not self.preroll:
             card, dev = self.pcm
             ind = None
-            if self.follow_indicator:
+            if self.mode == "auto":
                 ind = Indicator(f"/sys/class/sound/pcmC{card}D{dev}c/capture_privacy_indicator")
+                if ind.value() != "kernel":
+                    log(f"second check off: hw:{card},{dev} has no kernel indicator ({ind.value()}); "
+                        "AOP_WAKEWORD_CHECK=on records it anyway, for a desktop that shows capture_active")
+                    ind.close()
+                    return
             self.preroll = PreRoll(card, dev, ind)
             self.preroll.start()
             shown = "while the kernel's indicator shows it" if ind else "no kernel indicator: capture_active only"
@@ -329,11 +381,15 @@ class Checker:
             self.preroll = None
             log("second check stopped: no model listens")
 
-    def __call__(self, t, model):
-        if not self.preroll:
+    def __call__(self, t, model, prev=None):
+        """`prev`: the boot time of the detection before, if any: only scores after it count."""
+        if not self.preroll or model is None:
             return None
-        self.preroll.ring.wait_until(t + AFTER, 2.0)
-        data = self.preroll.ring.window(t + AFTER, WINDOW)
+        end = t + AFTER
+        if not self.preroll.ring.wait_until(end, 2.0):
+            log("second-check skipped: no audio up to the detection (recording paused or stalled)")
+            return None
+        data = self.preroll.ring.window(end, WINDOW)
         if data is None:
             log("second-check skipped: no audio from before the detection (it woke the Mac, or recording restarted)")
             return None
@@ -343,49 +399,66 @@ class Checker:
         except Exception as e:          # a model the CPU engine cannot read: the AOP took it, so let it stand
             log(f"second-check skipped: {e}")
             return None
-        scores, ok = self.check.second_pass(blob, frames, MARGIN)
+        recent = self.check.RECENT if prev is None else min(self.check.RECENT, max(end - prev, 0.5))
+        scores, ok = self.check.second_pass(blob, frames, MARGIN, recent)
         log(f"second-check {'pass' if ok else 'reject'} scores={','.join(f'{s:.3f}' for s in scores)} "
             f"threshold={blob.threshold + MARGIN:.3f}")
         return ok
 
 
-def main():
+def open_device():
     try:
-        fd = os.open(DEV, os.O_RDWR | os.O_CLOEXEC | os.O_NONBLOCK)
+        return os.open(DEV, os.O_RDWR | os.O_CLOEXEC | os.O_NONBLOCK)
     except OSError as e:
         # A kernel without the voice trigger: nothing to do (the unit is skipped then anyway).
         log(f"{DEV}: {e.strerror}")
         sys.exit(0 if e.errno == errno.ENOENT else 1)
-    # Without a model nothing is read; aopww install's SIGHUP loads one. The signal only wakes the loop below
-    # (through the wakeup pipe), which loads the model itself.
+
+
+def main():
+    # SIGHUP (aopww install, systemctl reload) only wakes the loop below through the wakeup pipe, which then loads
+    # the model itself. Set up first, so that an early SIGHUP does not end the listener.
     wake_r, wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
     signal.set_wakeup_fd(wake_w)
     signal.signal(signal.SIGHUP, lambda *_: None)
+    fd = open_device()
     checker = Checker()
     model = load(fd)
     checker.follow(model is not None)
-    last = 0.0
+    last = prev = None
     while True:
         try:
             ready, _, _ = select.select([fd, wake_r], [], [])
         except InterruptedError:
             continue
-        if wake_r in ready:
-            if signal.SIGHUP in os.read(wake_r, 64):
-                model = load(fd)
-                checker.follow(model is not None)
+        if wake_r in ready and signal.SIGHUP in os.read(wake_r, 64):
+            was = model
+            model = load(fd)
+            if model is None and was is not None:
+                os.close(fd)                                    # closing the device stops the AOP listening
+                fd = open_device()
+            checker.follow(model is not None)
         if fd not in ready:
             continue
         try:
             buf = os.read(fd, EVENT.size * 16)
         except BlockingIOError:
             continue
+        except OSError as e:
+            if e.errno == errno.EIO:                            # the engine could not be set up after a resume
+                log("the AOP stopped listening after a resume: loading the model again")
+                model = load(fd)
+                checker.follow(model is not None)
+                continue
+            log(f"{DEV}: {e.strerror}")                         # ENODEV: unbound; systemd starts us again
+            sys.exit(1)
         for t, aop_us, start, score in events(buf):
             log(f"detection score={score:.3f} start={start} aop_us={aop_us}")
-            if t - last < GAP:
+            before, prev = prev, t
+            if last is not None and t - last < GAP:
                 continue
             last = t
-            if checker(t, model) is False or os.path.exists(QUIET):
+            if checker(t, model, before) is False or os.path.exists(QUIET):
                 continue
             subprocess.Popen([ACTION, f"{score:.2f}", phrase()])
 
