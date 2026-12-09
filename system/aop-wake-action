@@ -1,0 +1,8 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# aop-wake-action: the wake word was heard. Show it, then hand it to whatever hooks in.
+# Any assistant (Omarchy's native voice mode when it ships, or anything else) hooks in by putting an executable
+# script in ~/.config/omarchy/hooks/wake-word.d/; Omarchy's own hook runner runs them in order.
+# $1 = detector score, $2 = wake word (both optional).
+notify-send -u low -a aop-wake "Heard" "${2:-Wake word}${1:+ (score $1)}"
+command -v omarchy-hook >/dev/null && omarchy-hook wake-word "$@"

@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: MIT
+"""The session listener (system/aop-wakeword-listen): event decoding and model choice. Standard library only."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import struct
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def load_listener(env):
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        path = os.path.join(HERE, "..", "system", "aop-wakeword-listen")
+        loader = importlib.machinery.SourceFileLoader("aop_wakeword_listen", path)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+class Listener(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = os.path.join(self.tmp.name, "data")
+        self.run_dir = os.path.join(self.tmp.name, "run")
+        self.m = load_listener({"XDG_DATA_HOME": self.data, "XDG_RUNTIME_DIR": self.run_dir,
+                                "AOP_WAKEWORD_MODEL": ""})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_an_event_is_32_bytes_as_the_abi_says(self):
+        self.assertEqual(self.m.EVENT.size, 32)
+
+    def test_whole_records_are_decoded_and_a_partial_one_ignored(self):
+        rec = struct.pack("<QQQfI", 5_000_000_000, 123, 456, 0.75, 0)
+        got = list(self.m.events(rec * 2 + rec[:10]))
+        self.assertEqual(got, [(5.0, 123, 456, 0.75)] * 2)
+
+    def _model(self, d, phrase):
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "active.bin"), "wb").write(b"CBLOB")
+        json.dump({"phrase": phrase}, open(os.path.join(d, "active.json"), "w"))
+
+    def test_the_installed_model_is_used(self):
+        self._model(os.path.join(self.data, "aopww"), "Hey Aurora")
+        self.assertEqual(self.m.model_path(), os.path.join(self.data, "aopww", "active.bin"))
+        self.assertEqual(self.m.phrase(), "Hey Aurora")
+
+    def test_a_live_only_model_comes_first(self):
+        self._model(os.path.join(self.data, "aopww"), "Hey Aurora")
+        self._model(os.path.join(self.run_dir, "aopww"), "Hey Neon")
+        self.assertEqual(self.m.model_path(), os.path.join(self.run_dir, "aopww", "active.bin"))
+        self.assertEqual(self.m.phrase(), "Hey Neon")
+
+    def test_the_model_goes_to_the_device_in_one_write(self):
+        self._model(os.path.join(self.data, "aopww"), "Hey Aurora")
+        r, w = os.pipe()
+        try:
+            self.assertTrue(self.m.load(w))
+            self.assertEqual(os.read(r, 100), b"CBLOB")
+        finally:
+            os.close(r)
+            os.close(w)
+
+    def test_no_model_listens_to_nothing(self):
+        r, w = os.pipe()
+        try:
+            self.assertFalse(self.m.load(w))
+        finally:
+            os.close(r)
+            os.close(w)
+
+    def _sound(self, root, cards):
+        """A fake /proc/asound and /sys/class/sound: cards = {card: {pcm dir: (id, indicator or None)}}."""
+        asound, sysfs = os.path.join(root, "asound"), os.path.join(root, "sound")
+        for card, pcms in cards.items():
+            for pcm, (pid, ind) in pcms.items():
+                d = os.path.join(asound, f"card{card}", pcm)
+                os.makedirs(d)
+                open(os.path.join(d, "info"), "w").write(f"card: {card}\nid: {pid}\nname: x\n")
+                if ind is not None:
+                    s = os.path.join(sysfs, f"pcmC{card}D{pcm[3:-1]}c")
+                    os.makedirs(s)
+                    open(os.path.join(s, "capture_privacy_indicator"), "w").write(ind + "\n")
+        return asound, sysfs
+
+    def test_the_lpai_pcm_is_found_by_its_id_with_its_indicator(self):
+        a, s = self._sound(self.tmp.name, {0: {"pcm0c": ("hpai", "none"), "pcm1c": ("lpai", "kernel"),
+                                               "pcm0p": ("x", None)}, 1: {"pcm0c": ("other", None)}})
+        self.assertEqual(self.m.lpai_pcm(a, s), (0, 1, "kernel"))
+
+    def test_no_lpai_pcm_is_none_and_a_missing_attribute_is_absent(self):
+        a, s = self._sound(self.tmp.name, {2: {"pcm0c": ("hpai", None)}})
+        self.assertIsNone(self.m.lpai_pcm(a, s))
+        a, s = self._sound(os.path.join(self.tmp.name, "b"), {0: {"pcm1c": ("lpai", None)}})
+        self.assertEqual(self.m.lpai_pcm(a, s), (0, 1, "absent"))
+
+    def test_the_ring_gives_a_window_only_when_its_run_reaches_back_that_far(self):
+        r = self.m.Ring(frame_bytes=2, rate=10, keep=100)          # 10 frames a second, one byte pair a frame
+        for i in range(1, 31):                                      # 30 blocks of 0.1 s: t = 0.1 .. 3.0
+            r.add(bytes([i, 0]), i / 10)
+        self.assertEqual(r.window(3.0, 1.0), b"".join(bytes([i, 0]) for i in range(21, 31)))
+        self.assertIsNone(r.window(3.0, 3.5))                       # the run began at t = 0
+        self.assertEqual(r.window(2.0, 0.5), b"".join(bytes([i, 0]) for i in range(16, 21)))
+        r.reset()
+        r.add(b"\x01\x00", 3.1)
+        self.assertIsNone(r.window(3.1, 1.0))                       # a restart breaks the run
+
+    def test_the_ring_forgets_what_is_older_than_it_keeps(self):
+        r = self.m.Ring(frame_bytes=2, rate=10, keep=1.0)
+        for i in range(1, 31):
+            r.add(bytes([i, 0]), i / 10)
+        self.assertLessEqual(len(r.blocks), 11)
+
+    def test_the_second_check_can_be_switched_off(self):
+        c = self.m.Checker("off")
+        self.assertIsNone(c.preroll)
+        self.assertIsNone(c(1.0, b""))
+
+
+if __name__ == "__main__":
+    unittest.main()

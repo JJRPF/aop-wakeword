@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Wake word on the Apple AOP: "Heard" and the wake-word hook
+Documentation=https://github.com/aurora-silicon/aop-wakeword
+After=graphical-session.target
+ConditionPathExists=/dev/aop-voicetrigger
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/aop-wakeword-listen
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

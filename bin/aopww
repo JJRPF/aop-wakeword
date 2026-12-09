@@ -1,0 +1,11 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# aopww: make and run AOP wake words (see ../README.md). Runs the package in its own Python environment.
+T=$(dirname "$(dirname "$(readlink -f "$0")")")
+H=${AOPWW_HOME:-$HOME/.local/share/aopww}
+PY=$H/venv/bin/python
+if [ ! -x "$PY" ]; then
+  case "${1:-}" in setup) ;; *) echo "aopww: no environment yet: run \`$0 setup\` first" >&2; exit 1;; esac
+  PY=python3
+fi
+PYTHONPATH=$T${PYTHONPATH:+:$PYTHONPATH} exec "$PY" -m aopww "$@"

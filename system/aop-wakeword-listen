@@ -1,0 +1,295 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""aop-wakeword-listen: the wake word on the AOP, for the logged-in user.
+
+Opens /dev/aop-voicetrigger, gives the AOP the active model and waits. Each detection prints one line
+("detection score=0.94 start=123456 aop_us=789") and runs the action: by default aop-wake-action, which shows
+"Heard" and runs `omarchy-hook wake-word <score> <phrase>`, where any assistant hooks in.
+
+The model is $XDG_RUNTIME_DIR/aopww/active.bin when there is one (aopww install --live-only: until logout), else
+$XDG_DATA_HOME/aopww/active.bin (aopww install), each described by the active.json beside it. Without a model
+nothing listens until one comes. SIGHUP loads the model again (aopww install sends it). While
+$XDG_RUNTIME_DIR/aopww/quiet exists detections are printed but the action is not run (aopww selftest and record).
+Closing the device stops the AOP listening, so stopping this service stops the wake word.
+
+The second check (AOP_WAKEWORD_CHECK): while the Mac is awake the listener records the low-power microphone (the
+lpai capture PCM) into a few seconds of memory, and at each detection scores that audio again on the CPU with the
+same model (aopww/check.py); a detection that fails is printed but its action is not run. Recording the microphone
+is a capture like any other, so it only runs where it is shown: "auto" (the default) records when the kernel draws
+its low-power microphone indicator for this PCM (capture_privacy_indicator reads "kernel"), "on" records anyway (the
+desktop then shows it from capture_active), "off" never. A detection that woke the Mac from sleep has no audio
+from before it, and stands unchecked. Audio is kept in memory only, never written.
+
+Needs only Python's standard library; the second check also needs numpy.
+"""
+import errno
+import json
+import os
+import signal
+import struct
+import collections
+import subprocess
+import sys
+import threading
+import time
+
+DEV = os.environ.get("AOP_WAKEWORD_DEVICE") or "/dev/aop-voicetrigger"
+DATA = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "aopww")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "aopww")
+QUIET = os.path.join(RUN, "quiet")
+ACTION = os.environ.get("AOP_WAKEWORD_ACTION") or "aop-wake-action"
+# A phrase is sometimes detected twice in a row; detections closer than this are one.
+GAP = float(os.environ.get("AOP_WAKEWORD_GAP", "2"))
+# struct Event (Documentation/ABI/testing/dev-aop-voicetrigger): boottime ns, AOP time us, start sample, score bits
+EVENT = struct.Struct("<QQQfI")
+CHECK = os.environ.get("AOP_WAKEWORD_CHECK", "auto")
+MARGIN = float(os.environ.get("AOP_WAKEWORD_CHECK_MARGIN", "0"))
+# The audio scored: this long, ending this long after the detection reached us.
+WINDOW = 6.0
+AFTER = 0.5
+KEEP = 10.0
+
+
+def events(buf):
+    """The detections in what one read() returned: (boottime s, AOP time us, start sample, score)."""
+    for off in range(0, len(buf) - EVENT.size + 1, EVENT.size):
+        boot_ns, aop_us, start, score, _ = EVENT.unpack_from(buf, off)
+        yield boot_ns / 1e9, aop_us, start, score
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def model_path():
+    if os.environ.get("AOP_WAKEWORD_MODEL"):
+        return os.environ["AOP_WAKEWORD_MODEL"]
+    live = os.path.join(RUN, "active.bin")
+    return live if os.path.exists(live) else os.path.join(DATA, "active.bin")
+
+
+def phrase():
+    try:
+        with open(os.path.splitext(model_path())[0] + ".json") as f:
+            return json.load(f).get("phrase") or "Wake word"
+    except (OSError, ValueError):
+        return "Wake word"
+
+
+def load(fd):
+    """Gives the AOP the active model; returns whether it listens."""
+    path = model_path()
+    try:
+        with open(path, "rb") as f:
+            model = f.read()
+    except OSError:
+        log(f"no model at {path}: not listening (aopww install NAME)")
+        return False
+    try:
+        os.write(fd, model)
+    except OSError as e:
+        log(f"model {path} ({len(model)} bytes) not taken: {e.strerror}")
+        return False
+    log(f"listening for {phrase()!r} ({len(model)} byte model)")
+    return True
+
+
+def lib_dir():
+    """Where aopww/ (engine.py, check.py) is: AOP_WAKEWORD_LIB, the install's lib/aop-wakeword, or this checkout."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for d in (os.environ.get("AOP_WAKEWORD_LIB"), os.path.join(here, "..", "lib", "aop-wakeword"),
+              os.path.join(here, "..")):
+        if d and os.path.exists(os.path.join(d, "aopww", "check.py")):
+            return os.path.abspath(d)
+    return None
+
+
+def lpai_pcm(asound="/proc/asound", sysfs="/sys/class/sound"):
+    """The low-power microphone's capture PCM: (card, device, capture_privacy_indicator), or None."""
+    try:
+        cards = sorted(c for c in os.listdir(asound) if c.startswith("card") and c[4:].isdigit())
+    except OSError:
+        return None
+    for card in cards:
+        d = os.path.join(asound, card)
+        for pcm in sorted(p for p in os.listdir(d) if p.startswith("pcm") and p.endswith("c")):
+            try:
+                with open(os.path.join(d, pcm, "info")) as f:
+                    info = dict(line.split(": ", 1) for line in f.read().splitlines() if ": " in line)
+            except OSError:
+                continue
+            if info.get("id") != "lpai":
+                continue
+            c, dev = int(card[4:]), int(pcm[3:-1])
+            try:
+                with open(os.path.join(sysfs, f"pcmC{c}D{dev}c", "capture_privacy_indicator")) as f:
+                    ind = f.read().strip()
+            except OSError:
+                ind = "absent"
+            return c, dev, ind
+    return None
+
+
+def boottime():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+class Ring:
+    """The last seconds of the low-power microphone: blocks of raw S16_LE frames, each with the boot time it came."""
+
+    def __init__(self, frame_bytes, rate=16000, keep=KEEP):
+        self.frame_bytes, self.rate, self.keep = frame_bytes, rate, keep
+        self.blocks = collections.deque()
+        self.since = None           # boot time the unbroken run of blocks began
+        self.lock = threading.Lock()
+
+    def add(self, data, t):
+        with self.lock:
+            if self.since is None:
+                self.since = t - len(data) / self.frame_bytes / self.rate
+            self.blocks.append((t, data))
+            while self.blocks and self.blocks[0][0] < t - self.keep:
+                self.blocks.popleft()
+
+    def reset(self):
+        with self.lock:
+            self.blocks.clear()
+            self.since = None
+
+    def window(self, end, seconds):
+        """The bytes of the `seconds` before boot time `end`, or None when the run does not reach back that far."""
+        with self.lock:
+            if self.since is None or self.since > end - seconds:
+                return None
+            got = [d for t, d in self.blocks if t <= end + 0.05]
+        data = b"".join(got)
+        n = int(seconds * self.rate) * self.frame_bytes
+        return data[-n:] if len(data) >= n else None
+
+    def latest(self):
+        with self.lock:
+            return self.blocks[-1][0] if self.blocks else None
+
+
+class PreRoll(threading.Thread):
+    """Records the lpai PCM into a Ring for as long as the listener runs; restarts the recorder if it stops."""
+
+    CHANNELS = 3
+
+    def __init__(self, card, dev):
+        super().__init__(daemon=True)
+        self.card, self.dev = card, dev
+        self.ring = Ring(2 * self.CHANNELS)
+
+    def run(self):
+        cmd = ["arecord", "-q", "-D", f"hw:{self.card},{self.dev}", "-f", "S16_LE", "-r", "16000",
+               "-c", str(self.CHANNELS), "-t", "raw", "-"]
+        block = 800 * self.ring.frame_bytes                      # 50 ms
+        while True:
+            try:
+                p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            except OSError as e:
+                log(f"second check off: {e.strerror} running arecord")
+                return
+            while True:
+                data = p.stdout.read(block)
+                if not data:
+                    break
+                self.ring.add(data, boottime())
+            p.wait()
+            self.ring.reset()
+            time.sleep(2)
+
+
+class Checker:
+    """The second check, if it runs here: check(t) -> True (stands), False (rejected) or None (not checked)."""
+
+    def __init__(self, mode=CHECK):
+        self.preroll = self.np = self.check = None
+        if mode == "off":
+            return
+        pcm = lpai_pcm()
+        if not pcm:
+            log("second check off: no low-power microphone (lpai) PCM")
+            return
+        card, dev, ind = pcm
+        if mode != "on" and ind != "kernel":
+            log(f"second check off: hw:{card},{dev} has no kernel indicator ({ind}); AOP_WAKEWORD_CHECK=on records "
+                "it anyway, for a desktop that shows capture_active")
+            return
+        lib = lib_dir()
+        try:
+            if lib and lib not in sys.path:
+                sys.path.insert(0, lib)
+            import numpy
+            from aopww import check, engine
+        except ImportError as e:
+            log(f"second check off: {e}")
+            return
+        self.np, self.check, self.engine = numpy, check, engine
+        self.preroll = PreRoll(card, dev)
+        self.preroll.start()
+        shown = "the kernel's indicator" if ind == "kernel" else "no kernel indicator: capture_active only"
+        log(f"second check on: recording hw:{card},{dev} into {KEEP:.0f} s of memory ({shown})")
+
+    def __call__(self, t, model):
+        if not self.preroll:
+            return None
+        deadline = time.monotonic() + 2.0
+        while (self.preroll.ring.latest() or 0) < t + AFTER and time.monotonic() < deadline:
+            time.sleep(0.05)
+        data = self.preroll.ring.window(t + AFTER, WINDOW)
+        if data is None:
+            log("second-check skipped: no audio from before the detection (it woke the Mac, or recording restarted)")
+            return None
+        frames = self.np.frombuffer(data, "<i2").reshape(-1, PreRoll.CHANNELS)
+        try:
+            blob = self.engine.Blob(model)
+        except Exception as e:          # a model the CPU engine cannot read: the AOP took it, so let it stand
+            log(f"second-check skipped: {e}")
+            return None
+        scores, ok = self.check.second_pass(blob, frames, MARGIN)
+        log(f"second-check {'pass' if ok else 'reject'} scores={','.join(f'{s:.3f}' for s in scores)} "
+            f"threshold={blob.threshold + MARGIN:.3f}")
+        return ok
+
+
+def read_model():
+    try:
+        with open(model_path(), "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
+
+
+def main():
+    try:
+        fd = os.open(DEV, os.O_RDWR | os.O_CLOEXEC)
+    except OSError as e:
+        # A kernel without the voice trigger: nothing to do (the unit is skipped then anyway).
+        log(f"{DEV}: {e.strerror}")
+        sys.exit(0 if e.errno == errno.ENOENT else 1)
+    # Without a model the read below just waits; aopww install's SIGHUP loads one. The handler must interrupt the
+    # blocked read so that it runs at once.
+    signal.signal(signal.SIGHUP, lambda *_: load(fd))
+    signal.siginterrupt(signal.SIGHUP, True)
+    load(fd)
+    checker = Checker()
+    last = 0.0
+    while True:
+        buf = os.read(fd, EVENT.size * 16)
+        for t, aop_us, start, score in events(buf):
+            log(f"detection score={score:.3f} start={start} aop_us={aop_us}")
+            if t - last < GAP:
+                continue
+            last = t
+            if checker(t, read_model()) is False or os.path.exists(QUIET):
+                continue
+            subprocess.Popen([ACTION, f"{score:.2f}", phrase()])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)
