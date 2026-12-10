@@ -79,6 +79,29 @@ def phrase():
         return "Wake word"
 
 
+def mark(model, heard=None):
+    """State for the desktop (a bar widget watches these instead of polling): $XDG_RUNTIME_DIR/aopww/listening.json
+    exists while a model listens; heard.json is rewritten on each detection the listener acts on."""
+    try:
+        os.makedirs(RUN, exist_ok=True)
+        if heard is not None:
+            name, body = "heard.json", heard
+        elif model is not None:
+            name, body = "listening.json", {"phrase": phrase(), "since": time.time()}
+        else:
+            try:
+                os.unlink(os.path.join(RUN, "listening.json"))
+            except FileNotFoundError:
+                pass
+            return
+        tmp = os.path.join(RUN, f".{name}.tmp")
+        with open(tmp, "w") as f:
+            json.dump(body, f)
+        os.replace(tmp, os.path.join(RUN, name))
+    except OSError as e:
+        log(f"state file: {e.strerror}")
+
+
 def load(fd):
     """Gives the AOP the active model; returns the model it listens with, or None."""
     path = model_path()
@@ -425,7 +448,9 @@ def main():
     signal.signal(signal.SIGHUP, lambda *_: None)
     fd = open_device()
     checker = Checker()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))     # systemctl stop: run the cleanup below
     model = load(fd)
+    mark(model)
     checker.follow(model is not None)
     last = prev = None
     while True:
@@ -439,6 +464,7 @@ def main():
             if model is None and was is not None:
                 os.close(fd)                                    # closing the device stops the AOP listening
                 fd = open_device()
+            mark(model)
             checker.follow(model is not None)
         if fd not in ready:
             continue
@@ -450,6 +476,7 @@ def main():
             if e.errno == errno.EIO:                            # the engine could not be set up after a resume
                 log("the AOP stopped listening after a resume: loading the model again")
                 model = load(fd)
+                mark(model)
                 checker.follow(model is not None)
                 continue
             log(f"{DEV}: {e.strerror}")                         # ENODEV: unbound; systemd starts us again
@@ -462,6 +489,7 @@ def main():
             last = t
             if checker(t, model, before) is False or os.path.exists(QUIET):
                 continue
+            mark(model, heard={"time": time.time(), "phrase": phrase(), "score": round(score, 3)})
             subprocess.Popen([ACTION, f"{score:.2f}", phrase()])
 
 
@@ -470,3 +498,5 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         sys.exit(0)
+    finally:
+        mark(None)
