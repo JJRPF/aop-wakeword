@@ -222,7 +222,7 @@ class Indicator:
 class PreRoll(threading.Thread):
     """Records the lpai PCM into a Ring while a model listens; with an indicator to follow, only while it is shown.
 
-    The PCM is read as S16_LE, or S32_LE where it offers only that (kept as its upper 16 bits). A recording that
+    The PCM is read as S16_LE, or S32_LE when arecord refuses S16_LE (kept as its upper 16 bits). A recording that
     cannot start, or that loses the indicator, is tried again after a back-off that grows to 15 minutes: closing the
     PCM sets its indicator back, so retrying at once would open and close the microphone over and over."""
 
@@ -316,10 +316,12 @@ class PreRoll(threading.Thread):
                     break
                 started = time.monotonic()
                 why, got = self._record()
-                if why is None:
+                if why is None or self.stopping.is_set():      # stopped: arecord's end is ours
                     break
-                if not got and self.fmt + 1 < len(self.FORMATS):
-                    self.fmt += 1                               # try the next sample format at once
+                if not got and "format" in why.lower() and self.fmt + 1 < len(self.FORMATS):
+                    self.fmt += 1                               # arecord refused the format: try the next at once
+                    log(f"second check: hw:{self.card},{self.dev} takes no {self.FORMATS[self.fmt - 1][0]}, "
+                        f"trying {self.FORMATS[self.fmt][0]}")
                     continue
                 if got and time.monotonic() - started > self.BACKOFF[0]:
                     self.backoff = self.BACKOFF[0]

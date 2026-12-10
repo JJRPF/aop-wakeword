@@ -170,6 +170,16 @@ class Listener(unittest.TestCase):
             p._pause("test")
         self.assertEqual(waits, [60, 120, 240, 480, 900, 900])
 
+    def test_only_a_refused_format_moves_to_the_next(self):
+        for why, fmt in (("arecord ended (Sample format non available)", "S32_LE"),
+                         ("arecord ended (Device or resource busy)", "S16_LE")):
+            p = self.m.PreRoll(0, 0)
+            runs = iter([(why, False), (None, False)])
+            p._record = lambda: next(runs)
+            p.stopping.wait = lambda t: None
+            p.run()
+            self.assertEqual(p.FORMATS[p.fmt][0], fmt)
+
     def test_the_indicator_is_read_again_each_time(self):
         path = os.path.join(tempfile.mkdtemp(), "capture_privacy_indicator")
         with open(path, "w") as f:

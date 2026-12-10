@@ -10,6 +10,8 @@ PartOf=graphical-session.target
 ExecStart=/usr/bin/aop-wakeword-listen
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
+# a reload that comes before the listener catches SIGHUP ends it by the signal: start it again
+RestartForceExitStatus=SIGHUP
 RestartSec=5
 
 [Install]
