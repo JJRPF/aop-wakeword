@@ -180,15 +180,29 @@ def _work(args):
     return len(jobs)
 
 
+def spoken(phrase, say, texts):
+    """The texts as the voices should read them: with `say` (a respelling such as "Hey Oh-marky" for a word
+    espeak gets wrong), each of the phrase's words is swapped for the matching word of `say`. Without one, as they are."""
+    if not say:
+        return list(texts)
+    words, said = phrase.split(), say.split()
+    if len(words) != len(said):
+        return [say if t.strip().rstrip(".!?").lower() == phrase.lower() else t for t in texts]
+    swap = {w.lower(): s for w, s in zip(words, said) if w.lower() != s.lower()}
+    pat = re.compile(r"\b(" + "|".join(re.escape(w) for w in swap) + r")\b", re.I) if swap else None
+    return [pat.sub(lambda m: swap[m.group(1).lower()], t) if pat else t for t in texts]
+
+
 def generate(project, n_pos, n_neg, workers=4, seed=None, log=print):
     """Writes project/tts/b<batch>-w<k>/ (index.jsonl + .npy clips)."""
     phrase = project.phrase
+    say = project.cfg.get("say")
     keys = project.cfg["keys"]
-    conf = project.cfg.get("confusables") or []
+    conf = spoken(phrase, say, project.cfg.get("confusables") or [])
     rnd = random.Random(seed if seed is not None else int(time.time()))
     lex_words = [w for w in json.load(open(os.path.join(HOME, "cache", "lexicon.json"))) if len(w) > 2] \
         if os.path.exists(os.path.join(HOME, "cache", "lexicon.json")) else []
-    pos_texts = variants(phrase)
+    pos_texts = variants(say or phrase)
     jobs = [("pos", rnd.choice(pos_texts)) for _ in range(n_pos)]
     for _ in range(n_neg):
         r = rnd.random()
