@@ -26,6 +26,47 @@ from .synth import OTHER_WAKE, SENTENCES
 STYLES = ["normal voice", "normal voice", "normal voice", "quietly", "a bit louder", "quickly", "slowly",
           "turned away from the screen", "from about 2 m away", "casually, as if mid-task"]
 TAKE_S = 3.6
+PER_TAKE_S = 7          # one take on screen: the prompt, the 3.6 s recording, the check
+MAX_TAKES = 500
+MAX_MINUTES = 60
+
+
+class Plan:
+    """How long a session runs: a number of takes, or as many as fit in a time budget (redos included)."""
+
+    def __init__(self, takes=None, minutes=None):
+        if takes is not None and minutes is not None:
+            raise ValueError("give --takes or --minutes, not both")
+        if minutes is not None:
+            if not 1 <= minutes <= MAX_MINUTES:
+                raise ValueError(f"--minutes is 1 to {MAX_MINUTES}")
+            self.minutes, self.budget_s = minutes, minutes * 60
+            self.n = min(MAX_TAKES, int(self.budget_s // PER_TAKE_S) * 2)       # more prompts than will fit
+        else:
+            takes = 30 if takes is None else takes
+            if not 3 <= takes <= MAX_TAKES:
+                raise ValueError(f"--takes is 3 to {MAX_TAKES}")
+            self.minutes, self.budget_s, self.n = None, None, takes
+
+    def expected(self):
+        """Takes the session will most likely record."""
+        return self.n if self.budget_s is None else min(self.n, int(self.budget_s // PER_TAKE_S))
+
+    def heading(self):
+        if self.budget_s is None:
+            return f"{self.n} takes, about {self.n * PER_TAKE_S // 60 + 1} min"
+        return f"{self.minutes:g} min of takes, about {self.expected()}"
+
+    def time_left(self, started):
+        return None if self.budget_s is None else self.budget_s - (time.time() - started)
+
+    def room_for_one(self, started):
+        """Whether another take still fits: always with a count, while one more fits the budget with a time."""
+        left = self.time_left(started)
+        return left is None or left >= PER_TAKE_S
+
+    def args(self):
+        return f"--minutes {self.minutes:g}" if self.budget_s is not None else f"--takes {self.n}"
 
 
 def prompts(project, n, rnd):
@@ -75,18 +116,19 @@ def _aop_reports(since, until):
     return [d["score"] for d in device.detections(since=f"@{since:.3f}", until=f"@{until:.3f}")]
 
 
-def session_here(project, n, source=None, seed=None, out=None):
+def session_here(project, plan, source=None, seed=None, out=None):
     """The interactive part, run in a terminal the owner sees."""
+    plan = plan if isinstance(plan, Plan) else Plan(takes=plan)
     rnd = random.Random(seed)
     out = out or project.path("voice", time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(out, exist_ok=True)
-    takes = prompts(project, n, rnd)
+    takes = prompts(project, plan.n, rnd)
     live = _armed_is(project)
     tmp = tempfile.mkdtemp(prefix="aopww-")
     w = sys.stdout.write
     os.system("clear")
     w(f"""
-  Recording your voice for the wake word "{project.phrase}": {len(takes)} takes, about {len(takes) * 7 // 60 + 1} min.
+  Recording your voice for the wake word "{project.phrase}": {plan.heading()}.
 
   First, 6 seconds of quiet so the model learns your room.
   Then for each take the words and how to say them appear, then  >>> SPEAK NOW <<<  for 3 seconds.
@@ -110,11 +152,18 @@ def session_here(project, n, source=None, seed=None, out=None):
         np.save(os.path.join(out, "room.npy"), room[SR // 2:])
         queue = list(enumerate(takes, 1))
         redo = []
+        started = time.time()
+        out_of_time = False
         for attempt in (0, 1):
             for i, (kind, text, style) in (queue if attempt == 0 else redo):
+                if not plan.room_for_one(started):
+                    out_of_time = True
+                    break
                 os.system("clear")
                 tag = "" if attempt == 0 else "   (again)"
-                w(f"\n  Take {i} of {len(takes)}{tag}\n\n  Say:   \033[1m{text}\033[0m\n  How:   {style}\n\n")
+                left = plan.time_left(started)
+                where = f"of {len(takes)}" if left is None else f"  {int(left) // 60}:{int(left) % 60:02d} left"
+                w(f"\n  Take {i} {where}{tag}\n\n  Say:   \033[1m{text}\033[0m\n  How:   {style}\n\n")
                 sys.stdout.flush()
                 time.sleep(1.6)
                 w("  \033[1;32m>>> SPEAK NOW <<<\033[0m\n")
@@ -132,7 +181,7 @@ def session_here(project, n, source=None, seed=None, out=None):
                 if problem and attempt == 0:
                     redo.append((i, (kind, text, style)))
                 time.sleep(0.6)
-            if not redo:
+            if not redo or out_of_time:
                 break
             if attempt == 0:
                 os.system("clear")
@@ -192,12 +241,14 @@ def _hypr_exec(cmd):
     return False
 
 
-def session(project, n, source=None, here=False, wait=True, timeout=1800):
+def session(project, plan, source=None, here=False, wait=True, timeout=1800):
     """Run a session. From an agent (no terminal), open one on the owner's desktop and wait for it."""
+    plan = plan if isinstance(plan, Plan) else Plan(takes=plan)
     if here or sys.stdin.isatty():
-        return session_here(project, n, source)
+        return session_here(project, plan, source)
     out = project.path("voice", time.strftime("%Y%m%d-%H%M%S"))
-    cmd = f"{shlex.quote(os.path.join(TOOL, 'bin', 'aopww'))} record {shlex.quote(project.slug)} --here --takes {n} " \
+    timeout = max(timeout, (plan.budget_s or plan.n * PER_TAKE_S) * 2 + 300)
+    cmd = f"{shlex.quote(os.path.join(TOOL, 'bin', 'aopww'))} record {shlex.quote(project.slug)} --here {plan.args()} " \
           f"--out {shlex.quote(out)}" + (f" --source {shlex.quote(source)}" if source else "")
     term = "xdg-terminal-exec" if subprocess.run(["which", "xdg-terminal-exec"], capture_output=True).returncode == 0 \
         else "foot"
