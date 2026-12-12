@@ -2,7 +2,7 @@
 """The spoken form: a respelling the synthetic voices read in place of a word espeak gets wrong."""
 import unittest
 
-from aopww.synth import spoken, variants
+from aopww.synth import sayings, spoken, variants
 
 
 class Spoken(unittest.TestCase):
@@ -19,6 +19,13 @@ class Spoken(unittest.TestCase):
 
     def test_positives_come_from_the_spoken_form(self):
         self.assertIn("Hey, Oh-marky", variants("Hey Oh-marky"))
+
+    def test_several_respellings(self):
+        self.assertEqual(sayings("Hey Oh-marky"), ["Hey Oh-marky"])
+        self.assertEqual(sayings(["Hey Oh-marchee", " ", "Hey Oh-mah-chee", 3]), ["Hey Oh-marchee", "Hey Oh-mah-chee"])
+        self.assertEqual(sayings(None), [])
+        # near misses take the first respelling
+        self.assertEqual(spoken("Hey Omarchy", ["Hey Oh-marchee", "Hey Oh-marky"], ["Omarchy"]), ["Oh-marchee"])
 
 
 if __name__ == "__main__":

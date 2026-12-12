@@ -180,9 +180,20 @@ def _work(args):
     return len(jobs)
 
 
+def sayings(say):
+    """The project's `say` as a list: one respelling, or several for a word people say more than one way
+    ("Hey Oh-marchee", "Hey Oh-mah-chee", ...). Positives are spread evenly over them, so listing one twice
+    gives it twice the share. Empty when there is none."""
+    if isinstance(say, str):
+        say = [say]
+    return [s.strip() for s in (say or []) if isinstance(s, str) and s.strip()]
+
+
 def spoken(phrase, say, texts):
     """The texts as the voices should read them: with `say` (a respelling such as "Hey Oh-marky" for a word
-    espeak gets wrong), each of the phrase's words is swapped for the matching word of `say`. Without one, as they are."""
+    espeak gets wrong), each of the phrase's words is swapped for the matching word of `say`. Without one, as they are.
+    With several respellings the first is used: near misses need only one way of saying the shared words."""
+    say = (sayings(say) or [None])[0]
     if not say:
         return list(texts)
     words, said = phrase.split(), say.split()
@@ -202,8 +213,8 @@ def generate(project, n_pos, n_neg, workers=4, seed=None, log=print):
     rnd = random.Random(seed if seed is not None else int(time.time()))
     lex_words = [w for w in json.load(open(os.path.join(HOME, "cache", "lexicon.json"))) if len(w) > 2] \
         if os.path.exists(os.path.join(HOME, "cache", "lexicon.json")) else []
-    pos_texts = variants(say or phrase)
-    jobs = [("pos", rnd.choice(pos_texts)) for _ in range(n_pos)]
+    forms = [variants(s) for s in (sayings(say) or [phrase])]
+    jobs = [("pos", rnd.choice(forms[i % len(forms)])) for i in range(n_pos)]
     for _ in range(n_neg):
         r = rnd.random()
         if r < 0.45 and conf:
