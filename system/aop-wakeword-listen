@@ -79,22 +79,27 @@ def phrase():
         return "Wake word"
 
 
-def load(fd):
-    """Gives the AOP the active model; returns the model it listens with, or None."""
+def load_status(fd):
+    """Gives the AOP the active model; returns (model, 0) on success or (None, errno)."""
     path = model_path()
     try:
         with open(path, "rb") as f:
             model = f.read()
-    except OSError:
+    except OSError as e:
         log(f"no model at {path}: not listening (aopww install NAME)")
-        return None
+        return None, e.errno or errno.ENOENT
     try:
         os.write(fd, model)
     except OSError as e:
         log(f"model {path} ({len(model)} bytes) not taken: {e.strerror}")
-        return None
+        return None, e.errno or errno.EIO
     log(f"listening for {phrase()!r} ({len(model)} byte model)")
-    return model
+    return model, 0
+
+
+def load(fd):
+    """Gives the AOP the active model; returns the model it listens with, or None."""
+    return load_status(fd)[0]
 
 
 def lib_dir():
@@ -408,6 +413,32 @@ class Checker:
         return ok
 
 
+def panel_dpms(drm="/sys/class/drm"):
+    """The built-in panel's DPMS state ('On', 'Off', etc.), or None if unavailable."""
+    try:
+        entries = sorted(os.listdir(drm))
+    except OSError:
+        return None
+    for name in entries:
+        if name.startswith("card") and "-eDP-" in name:
+            try:
+                with open(os.path.join(drm, name, "dpms")) as f:
+                    return f.read().strip()
+            except OSError:
+                continue
+    return None
+
+
+TRANSIENT_ERRNOS = frozenset({
+    errno.ENODEV,
+    errno.EPERM,
+    errno.ETIMEDOUT,
+    errno.EAGAIN,
+    errno.EBUSY,
+    errno.EPIPE,
+})
+
+
 def open_device():
     try:
         return os.open(DEV, os.O_RDWR | os.O_CLOEXEC | os.O_NONBLOCK)
@@ -425,21 +456,53 @@ def main():
     signal.signal(signal.SIGHUP, lambda *_: None)
     fd = open_device()
     checker = Checker()
-    model = load(fd)
+    retry_model = False
+    retry_logged = False
+    retry_wait = 2.0
+
+    def try_load():
+        nonlocal retry_model, retry_logged, retry_wait
+        m, err = load_status(fd)
+        if m is not None:
+            retry_model = False
+            retry_logged = False
+            retry_wait = 2.0
+            return m
+        if err in TRANSIENT_ERRNOS:
+            retry_model = True
+            if not retry_logged:
+                log(f"waiting for capture privacy indicator ({os.strerror(err)})")
+                retry_logged = True
+        else:
+            retry_model = False
+            retry_logged = False
+        return None
+
+    model = try_load()
     checker.follow(model is not None)
     last = prev = None
     while True:
         try:
-            ready, _, _ = select.select([fd, wake_r], [], [])
+            ready, _, _ = select.select([fd, wake_r], [], [], retry_wait if retry_model else None)
         except InterruptedError:
             continue
         if wake_r in ready and signal.SIGHUP in os.read(wake_r, 64):
             was = model
-            model = load(fd)
-            if model is None and was is not None:
+            retry_logged = False
+            model = try_load()
+            if model is None and not retry_model and was is not None:
                 os.close(fd)                                    # closing the device stops the AOP listening
                 fd = open_device()
             checker.follow(model is not None)
+        if not ready and retry_model:
+            dpms = panel_dpms()
+            if dpms is None or dpms == "On":
+                model = try_load()
+                if model is not None:
+                    checker.follow(True)
+                else:
+                    retry_wait = min(retry_wait * 1.5, 5.0)
+            continue
         if fd not in ready:
             continue
         try:
@@ -447,9 +510,14 @@ def main():
         except BlockingIOError:
             continue
         except OSError as e:
-            if e.errno == errno.EIO:                            # the engine could not be set up after a resume
-                log("the AOP stopped listening after a resume: loading the model again")
-                model = load(fd)
+            if e.errno in (errno.EIO, errno.EPIPE):
+                if e.errno == errno.EPIPE:
+                    log("the AOP stopped listening (capture privacy revoked): waiting to re-arm")
+                else:
+                    log("the AOP stopped listening after a resume: loading the model again")
+                checker.follow(False)
+                retry_logged = False
+                model = try_load()
                 checker.follow(model is not None)
                 continue
             log(f"{DEV}: {e.strerror}")                         # ENODEV: unbound; systemd starts us again

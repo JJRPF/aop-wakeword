@@ -159,7 +159,7 @@ def _swap_user(model, meta, boot):
     running = subprocess.run(["systemctl", "--user", "is-active", "-q", "aop-wakeword"]).returncode == 0
     subprocess.run(["systemctl", "--user", "reload" if running else "start", "aop-wakeword"],
                    stderr=subprocess.DEVNULL)
-    line = _listener_says(t0, ("listening for", "not taken", "no model"))
+    line = _listener_says(t0, ("listening for", "waiting for capture privacy", "not taken", "no model"))
     return {"ok": bool(line and "listening for" in line), "log": [line or "aop-wakeword said nothing"]}
 
 
@@ -181,16 +181,59 @@ def _restart_listener():
     subprocess.run(["systemctl", "--user", "restart", listener_unit()], stderr=subprocess.DEVNULL)
 
 
+def _read_sysfs(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def capture_privacy(sysfs_mod="/sys/module/capture_privacy/parameters", sysfs_vt=None, sysfs_drm="/sys/class/drm"):
+    """Capture privacy policy and live indicator state for the voice trigger and panel."""
+    info = {}
+    if os.path.isdir(sysfs_mod):
+        for k in ("mode", "panel_off", "style", "camera", "uncovered"):
+            v = _read_sysfs(os.path.join(sysfs_mod, k))
+            if v is not None:
+                info[k] = int(v) if k in ("mode", "uncovered") and v.isdigit() else v
+    vt_dirs = [sysfs_vt] if sysfs_vt else sorted(glob.glob("/sys/bus/platform/devices/aop_voicetrigger*"))
+    for d in vt_dirs:
+        if not d:
+            continue
+        ind = _read_sysfs(os.path.join(d, "capture_privacy_indicator"))
+        act = _read_sysfs(os.path.join(d, "capture_active"))
+        if ind is not None:
+            info["voicetrigger_indicator"] = ind
+        if act is not None:
+            info["voicetrigger_active"] = act == "1"
+        if ind is not None or act is not None:
+            break
+    for p in sorted(glob.glob(os.path.join(sysfs_drm, "card*-eDP-*", "capture_indicator"))):
+        v = _read_sysfs(p)
+        if v is not None:
+            info["panel_indicator"] = v
+            break
+    return info or None
+
+
 def aop_state():
-    """Whether the listener has a model loaded: listening, no model, or off."""
+    """Whether the listener has a model loaded: listening, waiting, no model, or off."""
     if not kernel_interface():
         return None
     if subprocess.run(["systemctl", "--user", "is-active", "-q", UNIT]).returncode != 0:
         return "off"
     out = subprocess.run(["journalctl", "--user", "-u", UNIT, "-o", "cat", "-n", "50"],
                          capture_output=True, text=True).stdout.splitlines()
-    last = [l for l in out if l.startswith(("listening for", "no model", "model "))]
-    return "listening" if last and last[-1].startswith("listening for") else "no model"
+    prefixes = ("listening for", "waiting for capture privacy", "the AOP stopped listening", "no model", "model ")
+    last = [l for l in out if l.startswith(prefixes)]
+    if not last:
+        return "no model"
+    if last[-1].startswith("listening for"):
+        return "listening"
+    if last[-1].startswith(("waiting for capture privacy", "the AOP stopped listening")):
+        return "waiting"
+    return "no model"
 
 
 def status():
@@ -200,6 +243,7 @@ def status():
         "interface": DEV if kernel_interface() else f"{DEV} missing (no aop_voicetrigger driver)",
         "active_wake_word": active() or {"phrase": None, "slug": None},
         "aop_state": aop_state(),
+        "capture_privacy": capture_privacy(),
         "listener": unit(["--user", "is-active", UNIT]),
         "recent_detections": detections(since="-1h")[-5:],
         "wakes_from_sleep": sleep_wake(),

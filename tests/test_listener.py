@@ -202,6 +202,39 @@ class Listener(unittest.TestCase):
         self.assertIsNone(c.preroll)
         self.assertIsNone(c(1.0, b""))
 
+    def test_load_status_distinguishes_success_missing_and_transient_errors(self):
+        import errno
+        r, w = os.pipe()
+        try:
+            _, err = self.m.load_status(w)
+            self.assertEqual(err, errno.ENOENT)
+            self._model(os.path.join(self.data, "aopww"), "Hey Aurora")
+            model, err = self.m.load_status(w)
+            self.assertEqual(model, b"CBLOB")
+            self.assertEqual(err, 0)
+            self.assertEqual(os.read(r, 100), b"CBLOB")
+        finally:
+            os.close(r)
+            os.close(w)
+        # Writing to a closed pipe fd returns EBADF (not in TRANSIENT_ERRNOS).
+        model, err = self.m.load_status(w)
+        self.assertIsNone(model)
+        self.assertNotIn(err, self.m.TRANSIENT_ERRNOS)
+        self.assertIn(errno.ENODEV, self.m.TRANSIENT_ERRNOS)
+        self.assertIn(errno.EPIPE, self.m.TRANSIENT_ERRNOS)
+
+    def test_panel_dpms_reads_edp_state_or_none(self):
+        drm = os.path.join(self.tmp.name, "drm")
+        self.assertIsNone(self.m.panel_dpms(drm))
+        edp = os.path.join(drm, "card1-eDP-1")
+        os.makedirs(edp)
+        with open(os.path.join(edp, "dpms"), "w") as f:
+            f.write("Off\n")
+        self.assertEqual(self.m.panel_dpms(drm), "Off")
+        with open(os.path.join(edp, "dpms"), "w") as f:
+            f.write("On\n")
+        self.assertEqual(self.m.panel_dpms(drm), "On")
+
 
 if __name__ == "__main__":
     unittest.main()
