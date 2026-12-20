@@ -91,8 +91,8 @@ def cmd_record(a):
     except ValueError as e:
         raise SystemExit(f"aopww record: {e}")
     if a.here:
-        return record.session_here(p, plan, a.source, out=a.out)
-    return record.session(p, plan, a.source, wait=not a.no_wait, timeout=a.timeout)
+        return record.session_here(p, plan, a.source, out=a.out, style=a.style)
+    return record.session(p, plan, a.source, wait=not a.no_wait, timeout=a.timeout, style=a.style)
 
 
 def cmd_train(a):
@@ -127,7 +127,17 @@ def cmd_install(a):
     from . import device
     if not a.name:
         raise SystemExit("which wake word? (aopww list)")
+    if a.name.endswith(".bin") and os.path.isfile(a.name):
+        return device.install_file(a.name, a.phrase, boot=not a.live_only)
+    s = common.slug(a.name)
+    if s not in list_projects() and s in common.bundled():
+        return device.install_bundled(s, boot=not a.live_only)
     return device.install(Project(a.name), boot=not a.live_only)
+
+
+def cmd_uninstall(a):
+    from . import device
+    return device.uninstall()
 
 
 def cmd_status(a):
@@ -241,7 +251,9 @@ def cmd_list(a):
         p = Project(s)
         m = json.load(open(p.path("model.json"))) if os.path.exists(p.path("model.json")) else None
         out.append({"name": s, "phrase": p.phrase, "model": m, "state": p.state().get("phase")})
-    return {"home": common.HOME, "wake_words": out}
+    ready = [{"name": s, "phrase": m.get("phrase"), "model": m, "ready_made": True}
+             for s, m in common.bundled().items() if s not in list_projects()]
+    return {"home": common.HOME, "wake_words": out + ready}
 
 
 def cmd_tui(a):
@@ -313,6 +325,7 @@ def main(argv=None):
     g.add_argument("--takes", type=int, help="how many takes (default 30, about 4 min)")
     g.add_argument("--minutes", type=float, help="record for this long instead: as many takes as fit")
     s.add_argument("--source", help="PipeWire source (default: the default microphone)")
+    s.add_argument("--style", help="how to say every wake-word take, e.g. 'quickly, no pause after Hey' (default: a mix)")
     s.add_argument("--here", action="store_true", help="run in this terminal (default when there is one)")
     s.add_argument("--out", help=argparse.SUPPRESS)
     s.add_argument("--no-wait", action="store_true", help="open the session and return at once")
@@ -335,9 +348,13 @@ def main(argv=None):
     s.add_argument("--model", help="import this CBLOB model file instead")
     s.add_argument("--note")
 
-    s = add("install", cmd_install, "put the model on the AOP now and make it the default")
-    s.add_argument("name", nargs="?")
+    s = add("install", cmd_install, "put a wake word (yours, or a ready-made one: aopww list) on the AOP now and "
+                                    "make it the default")
+    s.add_argument("name", nargs="?", help="a wake word, or a model file (FILE.bin) from elsewhere")
+    s.add_argument("--phrase", help="with a model file: the phrase it listens for, when no FILE.json says")
     s.add_argument("--live-only", action="store_true", help="arm it now, until logout or reboot; keep the default")
+
+    add("uninstall", cmd_uninstall, "stop listening: no wake word until one is installed again")
 
     s = add("status", cmd_status, "what the AOP is running, or where a wake word's build stands")
     s.add_argument("name", nargs="?")
@@ -375,7 +392,7 @@ def main(argv=None):
     s.add_argument("--confusable", action="append")
     s.add_argument("--memory", default="16G", help="memory cap for --background")
 
-    s = add("list", cmd_list, "the wake words made so far")
+    s = add("list", cmd_list, "the wake words made so far, and the ready-made ones")
 
     s = add("tui", cmd_tui, "live view (level, waveform, spectrogram, decoder score, detections) and builds")
     s.add_argument("--source", choices=["pipewire", "lpai"], default="pipewire",

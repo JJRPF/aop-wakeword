@@ -69,9 +69,10 @@ class Plan:
         return f"--minutes {self.minutes:g}" if self.budget_s is not None else f"--takes {self.n}"
 
 
-def prompts(project, n, rnd):
+def prompts(project, n, rnd, style=None):
+    """The takes of a session: two thirds the wake word, each with how to say it (style, if given, for every one)."""
     n_pos = round(n * 2 / 3)
-    pos = [("pos", project.phrase, STYLES[i % len(STYLES)]) for i in range(n_pos)]
+    pos = [("pos", project.phrase, style or STYLES[i % len(STYLES)]) for i in range(n_pos)]
     conf = (project.cfg.get("confusables") or [])[:8]
     pool = conf + [x for x in OTHER_WAKE[:4]] + rnd.sample(SENTENCES, 4)
     rnd.shuffle(pool)
@@ -116,13 +117,13 @@ def _aop_reports(since, until):
     return [d["score"] for d in device.detections(since=f"@{since:.3f}", until=f"@{until:.3f}")]
 
 
-def session_here(project, plan, source=None, seed=None, out=None):
+def session_here(project, plan, source=None, seed=None, out=None, style=None):
     """The interactive part, run in a terminal the owner sees."""
     plan = plan if isinstance(plan, Plan) else Plan(takes=plan)
     rnd = random.Random(seed)
     out = out or project.path("voice", time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(out, exist_ok=True)
-    takes = prompts(project, plan.n, rnd)
+    takes = prompts(project, plan.n, rnd, style)
     live = _armed_is(project)
     tmp = tempfile.mkdtemp(prefix="aopww-")
     w = sys.stdout.write
@@ -241,15 +242,16 @@ def _hypr_exec(cmd):
     return False
 
 
-def session(project, plan, source=None, here=False, wait=True, timeout=1800):
+def session(project, plan, source=None, here=False, wait=True, timeout=1800, style=None):
     """Run a session. From an agent (no terminal), open one on the owner's desktop and wait for it."""
     plan = plan if isinstance(plan, Plan) else Plan(takes=plan)
     if here or sys.stdin.isatty():
-        return session_here(project, plan, source)
+        return session_here(project, plan, source, style=style)
     out = project.path("voice", time.strftime("%Y%m%d-%H%M%S"))
     timeout = max(timeout, (plan.budget_s or plan.n * PER_TAKE_S) * 2 + 300)
     cmd = f"{shlex.quote(os.path.join(TOOL, 'bin', 'aopww'))} record {shlex.quote(project.slug)} --here {plan.args()} " \
-          f"--out {shlex.quote(out)}" + (f" --source {shlex.quote(source)}" if source else "")
+          f"--out {shlex.quote(out)}" + (f" --source {shlex.quote(source)}" if source else "") \
+          + (f" --style {shlex.quote(style)}" if style else "")
     term = "xdg-terminal-exec" if subprocess.run(["which", "xdg-terminal-exec"], capture_output=True).returncode == 0 \
         else "foot"
     if not _hypr_exec(f"{term} {cmd}"):

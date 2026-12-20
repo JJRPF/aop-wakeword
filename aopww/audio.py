@@ -12,12 +12,13 @@ from .common import HOME
 FRAMES, COEFFS, N_UNITS, PARTS = 19, 13, 8, 6     # 19 x 13 MFCC context; units: other, silence, 6 phrase parts
 HOP, WIN = 160, 400
 SR = 16000
+MAX_ROOM_STD = 25.0
 
 
 def load_noise(extra_dirs=()):
     """Noise beds: the AOP's own low-power mic in a quiet room ($AOPWW_HOME/noise/lpai-*.wav, 3-channel 16 kHz
-    captures of the lpai PCM), plus room noise recorded at the start of each voice session (room.npy). Coloured noise
-    is always mixed in as well."""
+    captures of the lpai PCM), plus room noise recorded at the start of each voice session (room.npy) when quiet
+    enough to match the AOP floor. Coloured noise is always mixed in as well."""
     beds = []
     for f in sorted(glob.glob(os.path.join(HOME, "noise", "lpai-*.wav"))):
         x = sf.read(f, dtype="int16")[0].reshape(-1, 3).astype(np.float32)
@@ -29,8 +30,9 @@ def load_noise(extra_dirs=()):
         p = os.path.join(d, "room.npy")
         if os.path.exists(p):
             y = np.load(p).astype(np.float32)
-            if len(y) > SR:
-                beds.append(y - y.mean())
+            y = y - y.mean()
+            if len(y) > SR and 0.3 < y.std() <= MAX_ROOM_STD:
+                beds.append(y)
     if not beds:                                   # no captures: a quiet synthetic floor
         beds.append(np.random.default_rng(0).standard_normal(SR * 10).astype(np.float32) * 3)
     return beds
@@ -87,9 +89,13 @@ def speech_span(x):
     return lo * HOP, hi * HOP + WIN
 
 
-def mix(clip, kind, beds, rng):
+def mix(clip, kind, beds, rng, speed=False):
     """One noisy utterance and its per-frame labels: 0 other speech, 1 silence, 2..7 the phrase's six parts."""
     x = clip.astype(np.float32)
+    if speed and len(x) > 1 and rng.random() < 0.5:
+        factor = rng.uniform(0.75, 1.15)
+        n_scaled = max(1, int(round(len(x) * factor)))
+        x = np.interp(np.linspace(0, len(x) - 1, n_scaled), np.arange(len(x)), x).astype(np.float32)
     s0, s1 = speech_span(x)
     pre = int(rng.uniform(0.75, 1.6) * SR) if kind == "pos" else int(rng.uniform(0.1, 1.2) * SR)
     post = int(rng.uniform(0.2, 0.8) * SR)

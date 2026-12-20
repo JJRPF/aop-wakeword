@@ -14,6 +14,7 @@ import sys
 HOME = os.environ.get("AOPWW_HOME", os.path.expanduser("~/.local/share/aopww"))
 TOOL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))         # this checkout (or its install)
 VOICES = os.environ.get("AOPWW_VOICES", os.path.join(HOME, "voices"))
+BUNDLED = os.environ.get("AOPWW_MODELS", os.path.join(TOOL, "models"))   # ready-made wake words (models/README.md)
 
 # Words that open a wake phrase without carrying it ("Hey" in "Hey Aurora"): a negative may contain these freely.
 OPENERS = {"hey", "hi", "hello", "ok", "okay", "yo", "oh", "o", "dear", "hiya", "heya"}
@@ -188,6 +189,20 @@ def synth_progress(project):
             "progress": round(n / total, 4) if total else 1.0, "clips_per_s": round(rate, 2),
             "seconds_left": round(left), "finished": n >= total,
             "last_clip": {k: last.get(k) for k in ("kind", "text", "voice", "speaker", "speed")} if last else None}
+
+
+def bundled():
+    """Ready-made wake words shipped with the tool: {slug: model.json}, each beside its <slug>.bin."""
+    out = {}
+    if os.path.isdir(BUNDLED):
+        for f in sorted(os.listdir(BUNDLED)):
+            s, ext = os.path.splitext(f)
+            if ext == ".json" and os.path.exists(os.path.join(BUNDLED, s + ".bin")):
+                try:
+                    out[s] = json.load(open(os.path.join(BUNDLED, f)))
+                except ValueError:
+                    continue
+    return out
 
 
 def list_projects():

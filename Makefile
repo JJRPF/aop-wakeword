@@ -2,7 +2,8 @@
 # aop-wakeword: install the wake-word runtime (and the aopww tool) on an Aurora Mac.
 #
 #   make install-runtime   the listener, its session service and the udev rule: enough to run a model
-#   make install           that and aopww, which makes models (its Python environment: `aopww setup`)
+#   make install           that, the ready-made wake words, and aopww, which installs them and makes new ones
+#                          (making needs its Python environment: `aopww setup`)
 #
 # The listener's second check (see its header) needs numpy and arecord (alsa-utils); without them it is off.
 #
@@ -43,6 +44,8 @@ install: install-runtime
 	install -m755 bin/aopww $(DESTDIR)$(SHAREDIR)/bin/aopww
 	install -m755 setup.sh $(DESTDIR)$(SHAREDIR)/setup.sh
 	install -m644 README.md $(DESTDIR)$(SHAREDIR)/README.md
+	install -d $(DESTDIR)$(SHAREDIR)/models
+	install -m644 models/*.bin models/*.json models/README.md $(DESTDIR)$(SHAREDIR)/models/
 	install -d $(DESTDIR)$(BINDIR)
 	ln -sf $(SHAREDIR)/bin/aopww $(DESTDIR)$(BINDIR)/aopww
 

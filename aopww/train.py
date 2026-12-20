@@ -20,6 +20,7 @@ from . import engine as V
 from .audio import COEFFS, FRAMES, HOP, N_UNITS, PARTS, lead_in, load_noise, mix, speech_span
 
 HALF = FRAMES // 2
+HMM_PART_DUR = 2.5
 
 
 # ---------------------------------------------------------------- data set
@@ -47,7 +48,7 @@ class Utterances:
         return self.F[self.win_idx[idx]].reshape(len(idx), -1)
 
 
-def add_clips(u, rows, beds, fe, rng, copies):
+def add_clips(u, rows, beds, fe, rng, copies, speed=False):
     for r, path in rows:
         clip = np.load(path)
         if r["kind"] == "pos":
@@ -55,7 +56,7 @@ def add_clips(u, rows, beds, fe, rng, copies):
             if b - a < 0.3 * 16000:                      # broken synthesis or a missed take: no phrase in it
                 continue
         for _ in range(copies[r["kind"]]):
-            pcm, lab, _ = mix(clip, r["kind"], beds, rng)
+            pcm, lab, _ = mix(clip, r["kind"], beds, rng, speed=speed)
             f = fe(pcm)
             n = min(len(f), len(lab))
             u.add(f[:n], lab[:n], r["kind"])
@@ -238,8 +239,8 @@ def run(project, steps=40000, seed=7, owner_copies=30, kw_frac=0.1, max_fa_per_h
     fe = V.FrontEnd(cblob.frontend_params())
     t0 = time.time()
     u = Utterances()
-    add_clips(u, train_pos + train_neg, beds, fe, rng, {"pos": 3, "neg": 1})
-    add_clips(u, owner_train, beds, fe, rng, {"pos": owner_copies, "neg": max(1, owner_copies // 3)})
+    add_clips(u, train_pos + train_neg, beds, fe, rng, {"pos": 3, "neg": 1}, speed=True)
+    add_clips(u, owner_train, beds, fe, rng, {"pos": owner_copies, "neg": max(1, owner_copies // 3)}, speed=False)
     u.build()
     log(f"train frames {len(u.F)} (built in {time.time() - t0:.0f}s), by unit {np.bincount(u.Y).tolist()}")
     lo = np.floor(np.percentile(u.F, 0.5, 0))
@@ -272,7 +273,7 @@ def run(project, steps=40000, seed=7, owner_copies=30, kw_frac=0.1, max_fa_per_h
     layers = [(l.weight.detach().numpy().astype(np.float64), l.bias.detach().numpy().astype(np.float64))
               for l in net.lin]
     net_bytes = cblob.network(lo, hi, layers, log_prior)
-    hmm_bytes = cblob.hmm([(1, 1.001)] * 8 + [(p + 2, 10.0) for p in range(PARTS)])
+    hmm_bytes = cblob.hmm([(1, 1.001)] * 8 + [(p + 2, HMM_PART_DUR) for p in range(PARTS)])
     probe = cblob.pack(net_bytes, hmm_bytes, threshold=0.0)
 
     # test: held-out positives among held-out negatives in one continuous recording, decoded as the AOP decodes it

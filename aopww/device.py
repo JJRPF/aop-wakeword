@@ -12,13 +12,12 @@ import json
 import os
 import random
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
 
-import numpy as np
-
-from .common import TOOL, now
+from .common import BUNDLED, TOOL, now
 
 DEV = "/dev/aop-voicetrigger"
 USER_DIR = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "aopww")
@@ -168,13 +167,68 @@ def install(project, boot=True):
     model = project.path("model.bin")
     if not os.path.exists(model):
         raise SystemExit(f"{project.slug} has no model yet: run `aopww train {project.slug}`")
+    return _install(model, json.load(open(project.path("model.json"))), boot)
+
+
+def install_bundled(slug, boot=True):
+    """Give the listener a ready-made wake word shipped with the tool (models/<slug>.bin)."""
+    model = os.path.join(BUNDLED, slug + ".bin")
+    return _install(model, json.load(open(os.path.join(BUNDLED, slug + ".json"))), boot)
+
+
+def read_file(path, phrase=None):
+    """A model file from elsewhere (the model library, a friend): checks it is a CBLOB v1 model the AOP takes, and
+    returns its details. The phrase comes from --phrase, else from FILE.json or model.json beside it. Standard library
+    only, so a downloaded model installs without aopww's Python environment."""
+    with open(path, "rb") as f:
+        data = f.read(0xA000 + 1)
+    if len(data) != 0xA000 or not data.startswith(b"CBLOBv1\n"):
+        raise SystemExit(f"{path}: not a wake word model (a 40 KiB CBLOB v1 file)")
+    words = struct.unpack_from("<10I", data, 8)
+    if words[0] != 2 or words[1] != 0x30 or not 0 < words[1] < 0xA000:
+        raise SystemExit(f"{path}: an unknown CBLOB layout")
+    threshold = struct.unpack_from("<f", data, words[1] + 28)[0]
+    meta = {}
+    base = os.path.splitext(path)[0]
+    for side in (base + ".json", os.path.join(os.path.dirname(path) or ".", "model.json")):
+        if os.path.exists(side):
+            try:
+                meta = json.load(open(side))
+            except ValueError:
+                raise SystemExit(f"{side}: not JSON")
+            break
+    phrase = phrase or meta.get("phrase")
+    if not isinstance(phrase, str) or not phrase.strip():
+        raise SystemExit(f"which phrase does {path} listen for? Add --phrase \"...\"")
+    keep = {k: meta[k] for k in ("license", "author", "source", "sha256") if isinstance(meta.get(k), str)}
+    return dict(keep, phrase=phrase.strip()[:60], threshold=round(threshold, 4), imported=os.path.abspath(path))
+
+
+def install_file(path, phrase=None, boot=True):
+    """Give the listener a model file from elsewhere (read_file)."""
+    return _install(path, read_file(path, phrase), boot)
+
+
+def _install(model, meta, boot):
     if not kernel_interface():
         raise SystemExit(f"{DEV} is missing: this kernel has no aop_voicetrigger driver")
-    meta = json.load(open(project.path("model.json")))
     meta = dict(meta, installed=now())
     r = _swap_user(model, meta, boot)
-    return {"installed": r["ok"], "phrase": project.phrase, "threshold": meta.get("threshold"),
+    return {"installed": r["ok"], "phrase": meta.get("phrase"), "threshold": meta.get("threshold"),
             "boot_default": boot, "arm_log": r["log"]}
+
+
+def uninstall():
+    """Stop listening: remove the installed and live-only models and have the listener let go of the device."""
+    removed = []
+    for d in (RUN_DIR, USER_DIR):
+        for f in ("active.bin", "active.json"):
+            if os.path.exists(os.path.join(d, f)):
+                os.unlink(os.path.join(d, f))
+                removed.append(os.path.join(d, f))
+    if subprocess.run(["systemctl", "--user", "is-active", "-q", UNIT]).returncode == 0:
+        subprocess.run(["systemctl", "--user", "reload", UNIT], stderr=subprocess.DEVNULL)
+    return {"removed": removed, "listening": False}
 
 
 def _restart_listener():
@@ -250,6 +304,7 @@ def selftest(project, n=8, gap=4.0, seed=None, volume=None, sink_volume=0.6, log
     """Plays unseen synthetic takes of the phrase, and as many near misses, through the speakers, and counts what the
     AOP detects. Audible in the room. The wake-word hook is paused meanwhile."""
     from . import synth
+    import numpy as np
     from scipy.signal import resample_poly
     import soundfile as sf
     rnd = random.Random(seed if seed is not None else int(time.time()))

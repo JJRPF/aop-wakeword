@@ -24,6 +24,15 @@ Pro (J414s).
 
 ## Quick start
 
+A ready-made wake word, "Hey Aurora", comes with it ([models/README.md](models/README.md)). Nothing listens until
+you turn one on:
+
+```bash
+aopww install hey-aurora                 # listen for "Hey Aurora" from now on (aopww uninstall stops it)
+```
+
+To make your own:
+
 ```bash
 ./setup.sh --system                      # aopww's Python env + Piper voices (~500 MB); the runtime (sudo)
 aopww build "Hey Aurora" --install       # about 35 min on an M2 Pro: synth 21 min, train 11 min
@@ -46,14 +55,15 @@ goes to stderr.
 | `record NAME [--takes 30 \| --minutes M]` | A prompted session in a terminal, of 30 takes by default (about 4 minutes): `--takes N` asks for N, `--minutes M` keeps going until about M minutes are up, takes asked again included. It records 6 s of your room, then about two thirds wake word (said normally, quietly, quickly, slowly, turned away, from 2 m, casually) and one third near misses. Each take is checked, and bad ones (silent, clipped, cut off) are asked again at the end. Run from an agent, it opens a terminal on the desktop and waits for the session to finish |
 | `train NAME [--steps 40000]` | About 11 min. Trains on everything (your takes count 30x), tests on held-out audio, and picks the threshold |
 | `build "PHRASE"\|NAME [--install] [--background]` | `new` + `synth` (to 6000/6000) + `train` (+ `install`). `--background` runs it detached under a memory cap; poll `status NAME` |
-| `install NAME [--live-only]` | Puts the model on the AOP now and makes it the default. `--live-only` lasts until logout or reboot |
+| `install NAME\|FILE.bin [--live-only]` | Puts the model on the AOP now and makes it the default: one you made, a ready-made one (`list`), or a model file from elsewhere (its phrase from `FILE.json` or `model.json` beside it, or `--phrase`). `--live-only` lasts until logout or reboot |
+| `uninstall` | Stops listening: removes the installed model, so nothing listens until one is installed again |
 | `sleep-wake [on\|off]` | Whether the AOP keeps listening through suspend-to-idle, as a wake source (default on; changing it needs root) |
 | `use NAME [--run N] [--threshold T] [--model FILE]` | Chooses a run, changes the threshold without retraining, or imports a model file |
 | `status [NAME]` | Without a name: the armed wake word, the AOP's state, the services, recent detections. With a name: where its build stands; while it generates speech, `synth` has the clips made, the rate, the time left and the last clip |
 | `report NAME [--full]` | A run's test results: recall and false alarms around the chosen threshold, and your held-out takes |
 | `listen [--seconds 20]` | Waits, then lists the AOP's detections |
 | `selftest [NAME] [-n 8]` | Plays unseen synthetic takes and near misses through the speakers (out loud; the volume is raised only for the test) and counts detections. A rough check: the laptop's speakers into its own mic is harder than a person |
-| `list` | The wake words made so far |
+| `list` | The wake words made so far, and the ready-made ones |
 | `combine NAME NAME... [--name N]` | One model for several wake words (below). Then `build N --install` |
 
 ## Several wake words at once
@@ -197,7 +207,9 @@ The audio stays in the listener's memory and is never written anywhere.
 
 ## Privacy
 
-Your recordings stay in `$AOPWW_HOME/projects/<name>/voice/`. The models hold no audio, only network weights. The
+Your recordings stay in `$AOPWW_HOME/projects/<name>/voice/`. The models hold no audio, only network weights.
+`list`, `install` (a file too), `uninstall` and `status` need no Python environment, so a ready-made wake word works without
+`aopww setup`. The
 runtime keeps no audio: the AOP sends only detections, and the second check's few seconds stay in memory.
 
 ## License
