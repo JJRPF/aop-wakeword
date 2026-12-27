@@ -87,9 +87,13 @@ def cmd_record(a):
     from . import record
     p = Project(a.name)
     _not_combined(p, "record")
+    try:
+        plan = record.Plan(takes=a.takes, minutes=a.minutes)
+    except ValueError as e:
+        raise SystemExit(f"aurora-aopww record: {e}")
     if a.here:
-        return record.session_here(p, a.takes, a.source, out=a.out)
-    return record.session(p, a.takes, a.source, wait=not a.no_wait, timeout=a.timeout)
+        return record.session_here(p, plan, a.source, out=a.out, style=a.style)
+    return record.session(p, plan, a.source, wait=not a.no_wait, timeout=a.timeout, style=a.style)
 
 
 def cmd_train(a):
@@ -311,8 +315,11 @@ def main(argv=None):
 
     s = add("record", cmd_record, "record the owner saying the wake word (and some near misses), checked take by take")
     s.add_argument("name")
-    s.add_argument("--takes", type=int, default=30)
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--takes", type=int, help="how many takes (default 30, about 4 min)")
+    g.add_argument("--minutes", type=float, help="record for this long instead: as many takes as fit")
     s.add_argument("--source", help="PipeWire source (default: the default microphone)")
+    s.add_argument("--style", help="how to say every wake-word take, e.g. 'quickly, no pause after Hey' (default: a mix)")
     s.add_argument("--here", action="store_true", help="run in this terminal (default when there is one)")
     s.add_argument("--out", help=argparse.SUPPRESS)
     s.add_argument("--no-wait", action="store_true", help="open the session and return at once")
