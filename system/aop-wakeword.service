@@ -13,6 +13,8 @@ Restart=on-failure
 # a reload that comes before the listener catches SIGHUP ends it by the signal: start it again
 RestartForceExitStatus=SIGHUP
 RestartSec=5
+# a listener killed outright leaves no "listening" state behind for the desktop
+ExecStopPost=/usr/bin/rm -f %t/aopww/listening.json
 
 [Install]
 WantedBy=graphical-session.target

@@ -53,6 +53,18 @@ class Listener(unittest.TestCase):
         open(os.path.join(d, "active.bin"), "wb").write(b"CBLOB")
         json.dump({"phrase": phrase}, open(os.path.join(d, "active.json"), "w"))
 
+    def test_the_desktop_sees_whether_it_listens_and_what_it_heard(self):
+        self._model(os.path.join(self.data, "aopww"), "Hey Aurora")
+        state = os.path.join(self.run_dir, "aopww", "listening.json")
+        self.m.mark(b"model")
+        self.assertEqual(json.load(open(state))["phrase"], "Hey Aurora")
+        self.m.mark(b"model", heard={"time": 1.0, "phrase": "Hey Aurora", "score": 1.1})
+        self.assertEqual(json.load(open(os.path.join(self.run_dir, "aopww", "heard.json")))["score"], 1.1)
+        self.m.mark(None)
+        self.assertFalse(os.path.exists(state))
+        self.m.mark(None)                                   # already gone: no error
+        self.assertEqual(sorted(os.listdir(os.path.join(self.run_dir, "aopww"))), ["heard.json"])
+
     def test_the_installed_model_is_used(self):
         self._model(os.path.join(self.data, "aopww"), "Hey Aurora")
         self.assertEqual(self.m.model_path(), os.path.join(self.data, "aopww", "active.bin"))
