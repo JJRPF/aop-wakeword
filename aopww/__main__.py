@@ -128,6 +128,11 @@ def cmd_install(a):
     from . import device
     if not a.name:
         raise SystemExit("which wake word? (aurora-aopww list)")
+    if a.name.endswith(".bin") and os.path.isfile(a.name):
+        return device.install_file(a.name, getattr(a, "phrase", None), boot=not a.live_only)
+    s = common.slug(a.name)
+    if s not in list_projects() and s in common.bundled():
+        return device.install_bundled(s, boot=not a.live_only)
     return device.install(Project(a.name), boot=not a.live_only)
 
 
@@ -242,12 +247,15 @@ def cmd_build(a):
 
 
 def cmd_list(a):
+    projects = list_projects()
     out = []
-    for s in list_projects():
+    for s in projects:
         p = Project(s)
         m = json.load(open(p.path("model.json"))) if os.path.exists(p.path("model.json")) else None
         out.append({"name": s, "phrase": p.phrase, "model": m, "state": p.state().get("phase")})
-    return {"home": common.HOME, "wake_words": out}
+    ready = [{"name": s, "phrase": m.get("phrase"), "model": m, "ready_made": True}
+             for s, m in common.bundled().items() if s not in projects]
+    return {"home": common.HOME, "wake_words": out + ready}
 
 
 def cmd_tui(a):
@@ -342,8 +350,10 @@ def main(argv=None):
     s.add_argument("--model", help="import this CBLOB model file instead")
     s.add_argument("--note")
 
-    s = add("install", cmd_install, "put the model on the AOP now and make it the default")
-    s.add_argument("name", nargs="?")
+    s = add("install", cmd_install, "put a wake word (yours, a ready-made one from aurora-aopww list, or a FILE.bin) "
+                                    "on the AOP now and make it the default")
+    s.add_argument("name", nargs="?", help="a wake word, or a model file (FILE.bin) from elsewhere")
+    s.add_argument("--phrase", help="with a model file: the phrase it listens for, when no FILE.json says")
     s.add_argument("--live-only", action="store_true", help="arm it now, until logout or reboot; keep the default")
 
     s = add("stop", cmd_stop, "stop the AOP listening now and clear the default")
@@ -385,7 +395,7 @@ def main(argv=None):
     s.add_argument("--confusable", action="append")
     s.add_argument("--memory", default="16G", help="memory cap for --background")
 
-    s = add("list", cmd_list, "the wake words made so far")
+    s = add("list", cmd_list, "the wake words made so far, and any ready-made ones")
 
     s = add("tui", cmd_tui, "live view (level, waveform, spectrogram, decoder score, detections) and builds")
     s.add_argument("--source", choices=["pipewire", "lpai"], default="pipewire",
