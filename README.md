@@ -1,10 +1,9 @@
 # aop-wakeword
 
 A wake word on the Always-On Processor (AOP) of Apple silicon Macs under Aurora Linux, run the way macOS runs "Hey
-Siri": the AOP listens on its low-power microphone while the main processor sleeps or works on other things, and a
-detection shows **Heard** and runs the wake-word hook (`omarchy-hook wake-word`, where any assistant hooks in). The
-AOP keeps listening through suspend-to-idle, and detections made then are read after the wake; whether a detection
-wakes the Mac by itself has not been shown yet.
+Siri": once a model is installed (off by default), the AOP listens on its low-power microphone while the Mac is awake
+and the main processor works on other things, and a detection shows **Heard** and runs the wake-word hook
+(`omarchy-hook wake-word`, where any assistant hooks in).
 
 Two parts:
 
@@ -38,25 +37,26 @@ Then say the phrase after a short pause. Detection works best with a beat of qui
 ## Commands
 
 Run these as `aurora-aopww <command>` (or with the short alias `aopww <command>`). Every command prints its result on
-stdout and exits non-zero on failure. With `--json` the result is JSON; progress goes to stderr.
+stdout and exits non-zero on failure. With `--json` the result is JSON; progress goes to stderr. `list`, `install`
+(including a `FILE.bin` model file), `stop`, `status`, and `listen` run on Python's standard library alone, without
+`aurora-aopww setup`.
 
 | Command | What it does |
 |---|---|
 | `setup [--system] [--voices-from DIR]` | Python environment (uv) and the eight Piper voices; `--system` installs the runtime and enables the session service `aop-wakeword` |
 | `new "PHRASE" [--confusable "..."]` | Starts a wake word. The near misses are found automatically: every word of the system word list is turned into phonemes, and the closest ones stand in for the phrase's own words ("Hey Laura", "Hey Nora", "Hey Flora" for "Hey Aurora") |
 | `synth NAME [--pos 6000 --neg 6000]` | Generates synthetic speech: the phrase in eight voices (hundreds of speakers) at several speeds. Negatives are 45% near misses, 15% other assistants' wake words, 20% random words and 20% ordinary sentences |
-| `record NAME [--takes 30]` | A prompted session in a terminal. It records 6 s of your room, then about two thirds wake word (said normally, quietly, quickly, slowly, turned away, from 2 m, casually) and one third near misses. Each take is checked, and bad ones (silent, clipped, cut off) are asked again at the end. Run from an agent, it opens a terminal on the desktop and waits for the session to finish |
+| `record NAME [--takes 30 \| --minutes M] [--style "..."]` | A prompted session in a terminal, of 30 takes by default (about 4 minutes): `--takes N` asks for N, `--minutes M` keeps going until about M minutes are up (takes asked again included), and `--style` sets how to say every wake-word take. It records 6 s of your room, then about two thirds wake word (by default a mix: said normally, quietly, quickly, slowly, turned away, from 2 m, casually) and one third near misses. Each take is checked, and bad ones (silent, clipped, cut off) are asked again at the end. Run from an agent, it opens a terminal on the desktop and waits for the session to finish |
 | `train NAME [--steps 40000]` | About 11 min. Trains on everything (your takes count 30x), tests on held-out audio, and picks the threshold |
 | `build "PHRASE"\|NAME [--install] [--background]` | `new` + `synth` (to 6000/6000) + `train` (+ `install`). `--background` runs it detached under a memory cap; poll `status NAME` |
-| `install NAME [--live-only]` | Puts the model on the AOP now and makes it the default. `--live-only` lasts until logout or reboot |
+| `install NAME\|FILE.bin [--phrase "..."] [--live-only]` | Puts the model on the AOP now and makes it the default: one you made, a ready-made one (`aurora-aopww list`), or a model file from elsewhere (its phrase from `FILE.json` or `model.json` beside it, or `--phrase`). `--live-only` lasts until logout or reboot |
 | `stop [--live-only]` | Stops the AOP listening now and clears the default. `--live-only` stops until logout or reboot and keeps the default |
-| `sleep-wake [on\|off]` | Whether the AOP keeps listening through suspend-to-idle, as a wake source (default on; changing it needs root) |
 | `use NAME [--run N] [--threshold T] [--model FILE]` | Chooses a run, changes the threshold without retraining, or imports a model file |
 | `status [NAME]` | Without a name: the armed wake word, the AOP's state, the services, recent detections. With a name: where its build stands; while it generates speech, `synth` has the clips made, the rate, the time left and the last clip |
 | `report NAME [--full]` | A run's test results: recall and false alarms around the chosen threshold, and your held-out takes |
 | `listen [--seconds 20]` | Waits, then lists the AOP's detections |
 | `selftest [NAME] [-n 8]` | Plays unseen synthetic takes and near misses through the speakers (out loud; the volume is raised only for the test) and counts detections. A rough check: the laptop's speakers into its own mic is harder than a person |
-| `list` | The wake words made so far |
+| `list` | The wake words made so far, and any ready-made ones |
 | `combine NAME NAME... [--name N]` | One model for several wake words (below). Then `build N --install` |
 
 ## Several wake words at once
@@ -150,8 +150,7 @@ Your own held-out takes (every 4th) are scored separately: `owner_recall`.
   (Hyprland) and blocks until they finish, up to `--timeout`. It then returns the usable takes, the problems, and how
   the armed model did on each take if it was this phrase's. If no desktop is reachable, it returns
   `ask_the_owner_to_run` with the command instead.
-- **Root.** Nothing at run time needs root. `sleep-wake on|off` does: it uses `sudo -n`, and when that would ask for
-  a password it returns `ask_the_owner_to_run`.
+- **Root.** Nothing at run time needs root.
 - **Two scratch areas.** Each wake word lives in `$AOPWW_HOME/projects/<name>/` (default `~/.local/share/aopww`).
   Set `AOPWW_HOME` to a scratch directory for experiments; the voices stay shared through `AOPWW_VOICES`.
 - **Resources.** Training uses all cores but one, and about 3 GB of memory per 12k clips. Don't run it beside other
@@ -169,7 +168,6 @@ The kernel's voice trigger (`aop_voicetrigger`, `/dev/aop-voicetrigger`; see the
 | `aop-wakeword-listen`, `aop-wakeword.service` (user) | Holds the device open with the model; logs `detection score=... start=...` per detection and runs `aop-wake-action` once per phrase. Stopping it stops the wake word. `reload` (SIGHUP) loads the model again |
 | `aop-wake-action` | Shows "Heard", then runs `omarchy-hook wake-word <score> <phrase>` (hooks in `~/.config/omarchy/hooks/wake-word.d/`) |
 | `70-aop-voicetrigger.rules` | The device belongs to the user at the seat (`uaccess`), like the microphones |
-| `/sys/bus/platform/devices/aop_voicetrigger*/power/wakeup` | `enabled` (default): the AOP keeps listening through suspend-to-idle, and a detection is a wakeup event |
 
 Install it with `make install` (or `make install-runtime` for the runtime alone; packages set `DESTDIR` and
 `PREFIX=/usr`), or `./setup.sh --system`. `make check` runs the tests (standard library; the second check's with
@@ -183,8 +181,8 @@ microphone (the `lpai` capture PCM) into 10 seconds of memory while the Mac is a
 The detection stands when at least two channels reach the model's threshold (plus `AOP_WAKEWORD_CHECK_MARGIN`,
 default 0); otherwise the listener logs `second-check reject` and runs no action. The check takes about 0.3 s.
 
-A detection that woke the Mac from sleep has no audio from before it: it stands unchecked
-(`second-check skipped`).
+A detection with no unbroken audio from before it (for example, while recording was paused or restarting) stands
+unchecked (`second-check skipped`).
 
 Recording the microphone is a capture like any other, so it runs only where it is shown. `AOP_WAKEWORD_CHECK` (set it
 with `systemctl --user edit aop-wakeword`) is one of:
@@ -202,11 +200,10 @@ The audio stays in the listener's memory and is never written anywhere.
 ## Privacy
 
 - **What is listened to:** Nothing listens by default until you install a wake-word model (packages ship off by
-  default). Once a model is armed, the AOP listens on its low-power microphone—including through suspend-to-idle
-  unless `aurora-aopww sleep-wake off` is set. While the Mac is awake, the optional second check captures the
-  low-power microphone (`lpai` PCM) into a 10-second in-memory buffer only while a microphone privacy indicator is
-  shown (`AOP_WAKEWORD_CHECK=auto`, using the kernel's orange indicator, or `on` when the desktop draws its own
-  indicator from `capture_active`; never silently without an indicator).
+  default). Once a model is armed, the AOP listens on its low-power microphone while the Mac is awake. The optional
+  second check captures the low-power microphone (`lpai` PCM) into a 10-second in-memory buffer only while a microphone
+  privacy indicator is shown (`AOP_WAKEWORD_CHECK=auto`, using the kernel's orange indicator, or `on` when the desktop
+  draws its own indicator from `capture_active`; never silently without an indicator).
 - **What is stored:** Voice recordings are saved locally in `$AOPWW_HOME/projects/<name>/voice/` only if you run
   `aurora-aopww record`; synthetic training clips live under `$AOPWW_HOME/projects/<name>/`. Trained `.bin` models
   contain only network weights, never audio. The runtime writes no audio to disk and sends nothing over the network;
@@ -214,7 +211,6 @@ The audio stays in the listener's memory and is never written anywhere.
 - **How to turn it off:**
   - `aurora-aopww stop` (or `aopww stop`, or `x` in the TUI) stops the AOP listening immediately and clears the
     default (`--live-only` stops listening until logout or reboot while keeping the default).
-  - `aurora-aopww sleep-wake off` stops the AOP from listening during suspend-to-idle.
   - `systemctl --user disable --now aop-wakeword.service` disables the session service completely.
 
 ## License

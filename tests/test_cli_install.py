@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """CLI entrypoints (`aurora-aopww` and its `aopww` alias) and staged Makefile install/uninstall."""
+import json
 import os
 import subprocess
 import tempfile
@@ -42,7 +43,14 @@ class CliEntrypointsAndInstall(unittest.TestCase):
             self.assertIn("--live-only", p_stop.stdout)
             self.assertEqual(p_stop.stdout, a_stop.stdout)
 
-            missing = subprocess.run([primary, "status"], env=env, capture_output=True, text=True)
+            for cmd in (primary, alias):
+                listed = subprocess.run([cmd, "list", "--json"], env=env, capture_output=True, text=True)
+                self.assertEqual(listed.returncode, 0, listed.stderr)
+                parsed = json.loads(listed.stdout)
+                self.assertEqual(parsed["home"], home)
+                self.assertIsInstance(parsed["wake_words"], list)
+
+            missing = subprocess.run([primary, "synth", "hey-aurora"], env=env, capture_output=True, text=True)
             self.assertEqual(missing.returncode, 1)
             self.assertIn("aurora-aopww: no environment yet", missing.stderr)
 
