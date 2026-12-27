@@ -211,6 +211,7 @@ class AopwwTui(App):
         Binding("n", "new", "New wake word"),
         Binding("b", "build", "Build/train"),
         Binding("i", "install", "Install"),
+        Binding("x", "stop_listening", "Stop listening"),
         Binding("r", "record", "Record voice"),
         Binding("t", "selftest", "Selftest (t again: stop)"),
         Binding("left_square_bracket", "vol(-0.05)", "Vol -", show=False),
@@ -282,7 +283,8 @@ class AopwwTui(App):
         self.set_interval(4, self.refresh_words)
         self.set_interval(2, self.refresh_builds)
         self.log_line("[b]aopww tui[/b] started. Keys: space freeze, s mic source, m hook on/off, +/- threshold "
-                      "view, a apply threshold, n new, b build, i install, r record, t selftest, [ ] speaker volume")
+                      "view, a apply threshold, n new, b build, i install, x stop listening, r record, t selftest, "
+                      "[ ] speaker volume")
 
     def log_line(self, msg):
         self.query_one("#log", RichLog).write(f"[dim]{datetime.datetime.now():%H:%M:%S}[/dim] {msg}")
@@ -297,6 +299,10 @@ class AopwwTui(App):
     def ensure_scorer(self):
         path = device.active_model()
         if path is None:
+            if self.scorer is not None or self.scorer_key is not None or self.view_thr is not None:
+                self.scorer = None
+                self.scorer_key = None
+                self.view_thr = None
             return
         try:
             key = (path, os.path.getmtime(path))
@@ -377,14 +383,14 @@ class AopwwTui(App):
 
     # ---- status
     @work(thread=True, exclusive=True, group="status")
-    def refresh_status(self):
+    def refresh_status(self, force=False):
         act = device.active()
         lst = subprocess.run(["systemctl", "--user", "is-active", device.listener_unit()], capture_output=True,
-                             text=True).stdout.strip()
+                             text=True).stdout.strip() or "inactive"
         if lst == "active" and device.kernel_interface() and device.is_quiet():
             lst = "held"
         vol = device._sink_volume()
-        if not hasattr(self, "_state_t") or time.time() - self._state_t > 60:
+        if force or not hasattr(self, "_state_t") or time.time() - self._state_t > 60:
             self._state_t = time.time()
             self.aop_state = device.aop_state() or "?"      # one EPIC call: not more than once a minute
             today = device.detections(since="today")
@@ -397,6 +403,8 @@ class AopwwTui(App):
         phrase = (act or {}).get("phrase", "none")
         t.append("armed: ", "dim")
         t.append(phrase, "bold #f9dc5c")
+        if act and lst not in ("active", "held"):
+            t.append(" (stopped)", "dim")
         thr = (act or {}).get("threshold")
         if thr is not None:
             t.append(f"  threshold {thr:.2f}", "dim")
@@ -712,6 +720,8 @@ class AopwwTui(App):
         self.call_from_thread(self.log_line, f"installing {slug} at threshold {thr:.2f}...")
         res, _ = run_cli("install", slug)
         self.call_from_thread(self.log_line, f"install: {'ok' if res.get('installed') else res}")
+        self.refresh_status(force=True)
+        self.refresh_words()
 
     def _target(self):
         return self.selected or (device.active() or {}).get("slug")
@@ -755,6 +765,22 @@ class AopwwTui(App):
         self.call_from_thread(self.log_line, f"installing {s} (live and at boot)...")
         res, _ = run_cli("install", s)
         self.call_from_thread(self.log_line, f"install: {'ok' if res.get('installed') else res}")
+        self.refresh_status(force=True)
+        self.refresh_words()
+
+    @work(thread=True)
+    def action_stop_listening(self):
+        self.call_from_thread(self.log_line, "stopping wake-word listener...")
+        res, _ = run_cli("stop")
+        if res.get("stopped"):
+            self.scorer = None
+            self.scorer_key = None
+            self.view_thr = None
+            self.call_from_thread(self.log_line, "stopped listening (press i on Wake words to arm one again)")
+        else:
+            self.call_from_thread(self.log_line, f"[red]stop: {res}[/red]")
+        self.refresh_status(force=True)
+        self.refresh_words()
 
     @work(thread=True)
     def action_record(self):

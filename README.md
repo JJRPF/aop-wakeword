@@ -47,6 +47,7 @@ goes to stderr.
 | `train NAME [--steps 40000]` | About 11 min. Trains on everything (your takes count 30x), tests on held-out audio, and picks the threshold |
 | `build "PHRASE"\|NAME [--install] [--background]` | `new` + `synth` (to 6000/6000) + `train` (+ `install`). `--background` runs it detached under a memory cap; poll `status NAME` |
 | `install NAME [--live-only]` | Puts the model on the AOP now and makes it the default. `--live-only` lasts until logout or reboot |
+| `stop [--live-only]` | Stops the AOP listening now and clears the default. `--live-only` stops until logout or reboot and keeps the default |
 | `sleep-wake [on\|off]` | Whether the AOP keeps listening through suspend-to-idle, as a wake source (default on; changing it needs root) |
 | `use NAME [--run N] [--threshold T] [--model FILE]` | Chooses a run, changes the threshold without retraining, or imports a model file |
 | `status [NAME]` | Without a name: the armed wake word, the AOP's state, the services, recent detections. With a name: where its build stands; while it generates speech, `synth` has the clips made, the rate, the time left and the last clip |
@@ -113,6 +114,7 @@ aopww build hey-aurora-hey-neon --install      # trains (about 15 min) and insta
 | `n` | New wake word: asks for the phrase, builds in the background |
 | `b` | Build or retrain the selected (or armed) wake word in the background |
 | `i` | Install the selected wake word: live and at boot |
+| `x` | Stop the AOP listening now and clear the default |
 | `r` | Voice session for the selected wake word: opens a terminal |
 | `t` | Self-test of the armed wake word through the speakers (out loud); `t` again stops it, and puts the volume and the listener back |
 | `q` | Quit |

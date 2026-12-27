@@ -8,6 +8,7 @@ so an agent can drive the whole thing. The usual path:
   aopww record hey-aurora                the owner says it 30 times (opens a terminal on the desktop)
   aopww build hey-aurora --install       train again with the owner's takes included
   aopww status                           what the AOP is running; recent detections
+  aopww stop                             stop the AOP listening now (and clear the default)
 """
 import argparse
 import json
@@ -124,6 +125,11 @@ def cmd_install(a):
     if not a.name:
         raise SystemExit("which wake word? (aopww list)")
     return device.install(Project(a.name), boot=not a.live_only)
+
+
+def cmd_stop(a):
+    from . import device
+    return device.stop(boot=not a.live_only)
 
 
 def cmd_status(a):
@@ -333,6 +339,9 @@ def main(argv=None):
     s.add_argument("name", nargs="?")
     s.add_argument("--live-only", action="store_true", help="arm it now, until logout or reboot; keep the default")
 
+    s = add("stop", cmd_stop, "stop the AOP listening now and clear the default")
+    s.add_argument("--live-only", action="store_true", help="stop until logout or reboot; keep the default")
+
     s = add("status", cmd_status, "what the AOP is running, or where a wake word's build stands")
     s.add_argument("name", nargs="?")
 
@@ -386,7 +395,8 @@ def main(argv=None):
     if a.cmd == "tui":
         return
     emit(res, a.json)
-    if isinstance(res, dict) and (res.get("installed") is False or res.get("started") is False):
+    if isinstance(res, dict) and (res.get("installed") is False or res.get("started") is False
+                                  or res.get("stopped") is False):
         sys.exit(2)
 
 

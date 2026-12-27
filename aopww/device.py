@@ -177,6 +177,36 @@ def install(project, boot=True):
             "boot_default": boot, "arm_log": r["log"]}
 
 
+def stop(boot=True):
+    """Stop the AOP listening now by stopping the listener service; clear the default unless boot is False."""
+    previous = active()
+    res = subprocess.run(["systemctl", "--user", "stop", UNIT], capture_output=True, text=True)
+    removed = []
+    targets = [(RUN_DIR, ("active.bin", "active.json", "quiet"))]
+    if boot:
+        targets.append((USER_DIR, ("active.bin", "active.json")))
+    for d, names in targets:
+        for name in names:
+            path = os.path.join(d, name)
+            if os.path.exists(path):
+                os.unlink(path)
+                removed.append(path)
+    listener = subprocess.run(["systemctl", "--user", "is-active", UNIT],
+                              capture_output=True, text=True).stdout.strip() or "inactive"
+    stopped = listener != "active"
+    out = {
+        "stopped": stopped,
+        "listener": listener,
+        "aop_state": aop_state(),
+        "cleared_boot_default": boot,
+        "removed": removed,
+        "previous": previous,
+    }
+    if not stopped and res.stderr.strip():
+        out["error"] = res.stderr.strip()
+    return out
+
+
 def _restart_listener():
     subprocess.run(["systemctl", "--user", "restart", listener_unit()], stderr=subprocess.DEVNULL)
 
