@@ -11,7 +11,7 @@ Two parts:
 - **The runtime** (`aop-wakeword-listen` and its session service): gives the kernel's `/dev/aop-voicetrigger` the
   active model and acts on detections. It needs only Python's standard library; its optional second check (below)
   also needs numpy. The `aurora-aop-wakeword` package installs it.
-- **`aopww`**, which makes wake words: you give it a phrase, and it
+- **`aurora-aopww`** (short alias: `aopww`), which makes wake words: you give it a phrase, and it
   1. finds the near misses the phrase must ignore, by sound;
   2. synthesizes thousands of takes in many voices;
   3. records your own voice if you like;
@@ -25,18 +25,20 @@ Pro (J414s).
 ## Quick start
 
 ```bash
-./setup.sh --system                      # aopww's Python env + Piper voices (~500 MB); the runtime (sudo)
-aopww build "Hey Aurora" --install       # about 35 min on an M2 Pro: synth 21 min, train 11 min
-aopww record hey-aurora                  # optional, recommended: you say it ~20 times (3-4 minutes)
-aopww build hey-aurora --install         # train again with your takes, put the new model on the AOP
+./setup.sh --system                           # aurora-aopww's Python env + Piper voices (~500 MB); the runtime (sudo)
+aurora-aopww build "Hey Aurora" --install     # about 35 min on an M2 Pro: synth 21 min, train 11 min
+aurora-aopww record hey-aurora                # optional, recommended: you say it ~20 times (3-4 minutes)
+aurora-aopww build hey-aurora --install       # train again with your takes, put the new model on the AOP
 ```
+
+`aopww` is kept as a short alias for `aurora-aopww` and accepts all the same commands.
 
 Then say the phrase after a short pause. Detection works best with a beat of quiet before it.
 
 ## Commands
 
-Every command prints its result on stdout and exits non-zero on failure. With `--json` the result is JSON; progress
-goes to stderr.
+Run these as `aurora-aopww <command>` (or with the short alias `aopww <command>`). Every command prints its result on
+stdout and exits non-zero on failure. With `--json` the result is JSON; progress goes to stderr.
 
 | Command | What it does |
 |---|---|
@@ -64,13 +66,13 @@ The AOP runs one model at a time, and its decoder has one keyword path: a pause,
 The path then fires on any of the phrases.
 
 ```bash
-aopww combine "Hey Aurora" "Hey Neon"          # makes hey-aurora-hey-neon from the two wake words' clips
-aopww build hey-aurora-hey-neon --install      # trains (about 15 min) and installs; no new speech needed
+aurora-aopww combine "Hey Aurora" "Hey Neon"          # makes hey-aurora-hey-neon from the two wake words' clips
+aurora-aopww build hey-aurora-hey-neon --install      # trains (about 15 min) and installs; no new speech needed
 ```
 
-- **Clips come from the members, live.** A new voice session for a member (`aopww record hey-neon`) counts at the
+- **Clips come from the members, live.** A new voice session for a member (`aurora-aopww record hey-neon`) counts at the
   next `build` of the combined one. `synth` and `record` refuse a combined wake word: give them a member.
-- **Balance matters:** each member should have about as many positives as the others (`aopww status NAME`).
+- **Balance matters:** each member should have about as many positives as the others (`aurora-aopww status NAME`).
 - **The report gives each phrase's own recall** (`recall_by_phrase`).
 - **Which phrase was said is not reported.** The AOP sends one detection with a score. The hook gets every member's
   phrase: `omarchy-hook wake-word <score> "Hey Aurora / Hey Neon"`.
@@ -79,7 +81,7 @@ aopww build hey-aurora-hey-neon --install      # trains (about 15 min) and insta
 
 ## The TUI
 
-`aopww tui` (or `aopww tui --source lpai`) is for watching and testing by hand. It has four tabs.
+`aurora-aopww tui` (or `aurora-aopww tui --source lpai`) is for watching and testing by hand. It has four tabs.
 
 **Live:**
 - the armed wake word, whether the listener has it loaded, and the hook;
@@ -142,7 +144,7 @@ Your own held-out takes (every 4th) are scored separately: `owner_recall`.
 ## For agents
 
 - **Follow progress.** Drive it with `--json` and read stdout. `build --background` returns at once; poll
-  `aopww status NAME --json` for `state.phase` and `state.progress` (0..1). A crashed build shows as
+  `aurora-aopww status NAME --json` for `state.phase` and `state.progress` (0..1). A crashed build shows as
   `stopped while ...`.
 - **Recording.** `record` needs the owner at the machine. From an agent it opens a terminal on their desktop
   (Hyprland) and blocks until they finish, up to `--timeout`. It then returns the usable takes, the problems, and how
@@ -162,7 +164,7 @@ The kernel's voice trigger (`aop_voicetrigger`, `/dev/aop-voicetrigger`; see the
 
 | Path | What |
 |---|---|
-| `~/.local/share/aopww/active.bin`, `active.json` | Your wake word (`aopww install`) |
+| `~/.local/share/aopww/active.bin`, `active.json` | Your wake word (`aurora-aopww install`) |
 | `$XDG_RUNTIME_DIR/aopww/active.bin` | A live-only one (`install --live-only`), used first, gone at logout |
 | `aop-wakeword-listen`, `aop-wakeword.service` (user) | Holds the device open with the model; logs `detection score=... start=...` per detection and runs `aop-wake-action` once per phrase. Stopping it stops the wake word. `reload` (SIGHUP) loads the model again |
 | `aop-wake-action` | Shows "Heard", then runs `omarchy-hook wake-word <score> <phrase>` (hooks in `~/.config/omarchy/hooks/wake-word.d/`) |
@@ -199,8 +201,21 @@ The audio stays in the listener's memory and is never written anywhere.
 
 ## Privacy
 
-Your recordings stay in `$AOPWW_HOME/projects/<name>/voice/`. The models hold no audio, only network weights. The
-runtime keeps no audio: the AOP sends only detections, and the second check's few seconds stay in memory.
+- **What is listened to:** Nothing listens by default until you install a wake-word model (packages ship off by
+  default). Once a model is armed, the AOP listens on its low-power microphone—including through suspend-to-idle
+  unless `aurora-aopww sleep-wake off` is set. While the Mac is awake, the optional second check captures the
+  low-power microphone (`lpai` PCM) into a 10-second in-memory buffer only while a microphone privacy indicator is
+  shown (`AOP_WAKEWORD_CHECK=auto`, using the kernel's orange indicator, or `on` when the desktop draws its own
+  indicator from `capture_active`; never silently without an indicator).
+- **What is stored:** Voice recordings are saved locally in `$AOPWW_HOME/projects/<name>/voice/` only if you run
+  `aurora-aopww record`; synthetic training clips live under `$AOPWW_HOME/projects/<name>/`. Trained `.bin` models
+  contain only network weights, never audio. The runtime writes no audio to disk and sends nothing over the network;
+  detections go only to the local `omarchy-hook wake-word` hook.
+- **How to turn it off:**
+  - `aurora-aopww stop` (or `aopww stop`, or `x` in the TUI) stops the AOP listening immediately and clears the
+    default (`--live-only` stops listening until logout or reboot while keeping the default).
+  - `aurora-aopww sleep-wake off` stops the AOP from listening during suspend-to-idle.
+  - `systemctl --user disable --now aop-wakeword.service` disables the session service completely.
 
 ## License
 

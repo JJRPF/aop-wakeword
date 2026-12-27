@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: MIT
-"""aopww: make a wake word for a Mac's AOP ("Always-on" Processor) under Aurora Linux, and run it. Tested on J414s.
+"""aurora-aopww (alias: aopww): make a wake word for a Mac's AOP ("Always-on" Processor) under Aurora Linux, and run it. Tested on J414s.
 
 Every command prints its result on stdout (--json for JSON; progress goes to stderr) and exits non-zero on failure,
 so an agent can drive the whole thing. The usual path:
 
-  aopww build "Hey Aurora" --install     new + synth + train + install, in one go (about 35 min; --background)
-  aopww record hey-aurora                the owner says it 30 times (opens a terminal on the desktop)
-  aopww build hey-aurora --install       train again with the owner's takes included
-  aopww status                           what the AOP is running; recent detections
-  aopww stop                             stop the AOP listening now (and clear the default)
+  aurora-aopww build "Hey Aurora" --install     new + synth + train + install, in one go (about 35 min; --background)
+  aurora-aopww record hey-aurora                the owner says it 30 times (opens a terminal on the desktop)
+  aurora-aopww build hey-aurora --install       train again with the owner's takes included
+  aurora-aopww status                           what the AOP is running; recent detections
+  aurora-aopww stop                             stop the AOP listening now (and clear the default)
 """
 import argparse
 import json
@@ -46,7 +46,7 @@ def cmd_combine(a):
     p, made = common.create_combined(a.names, a.name)
     have = _count(p)
     return {"name": p.slug, "phrase": p.phrase, "members": p.members, "created": made, "clips": have,
-            "next": f"aopww build {p.slug} --install --background",
+            "next": f"aurora-aopww build {p.slug} --install --background",
             "note": "the AOP reports a detection without saying which phrase it was"}
 
 
@@ -123,7 +123,7 @@ def cmd_use(a):
 def cmd_install(a):
     from . import device
     if not a.name:
-        raise SystemExit("which wake word? (aopww list)")
+        raise SystemExit("which wake word? (aurora-aopww list)")
     return device.install(Project(a.name), boot=not a.live_only)
 
 
@@ -184,7 +184,7 @@ def cmd_selftest(a):
     if p is None:
         act = device.active()
         if not act:
-            raise SystemExit("no aopww wake word is armed")
+            raise SystemExit("no aurora-aopww wake word is armed")
         p = Project(act["slug"])
     return device.selftest(p, n=a.n, seed=a.seed, volume=a.volume, sink_volume=a.sink_volume, log=Log())
 
@@ -198,16 +198,16 @@ def cmd_build(a):
                                   f"aopww-build-{slug}-*"], capture_output=True, text=True).stdout.split()
         if running:
             return {"started": False, "name": slug, "error": f"a build of {slug} is already running: {running[0]}",
-                    "poll": f"aopww status {slug} --json"}
+                    "poll": f"aurora-aopww status {slug} --json"}
         os.makedirs(common.HOME, exist_ok=True)
         logf = os.path.join(common.HOME, f"build-{slug}.log")
         cmd = ["systemd-run", "--user", "--unit", f"aopww-build-{slug}-{int(time.time())}", "--collect",
                "-p", f"MemoryMax={a.memory}", "-p", "MemorySwapMax=0", "-p", "Nice=10", "--setenv", f"AOPWW_HOME={common.HOME}",
-               "bash", "-c", f"exec {shlex.quote(os.path.join(common.TOOL, 'bin', 'aopww'))} "
+               "bash", "-c", f"exec {shlex.quote(os.path.join(common.TOOL, 'bin', 'aurora-aopww'))} "
                              f"{' '.join(shlex.quote(x) for x in args)} --json > {shlex.quote(logf)} 2>&1"]
         r = subprocess.run(cmd, capture_output=True, text=True)
         return {"started": r.returncode == 0, "name": slug, "log": logf, "unit": cmd[3],
-                "poll": f"aopww status {slug} --json", "error": r.stderr.strip() if r.returncode else None}
+                "poll": f"aurora-aopww status {slug} --json", "error": r.stderr.strip() if r.returncode else None}
     from . import synth as S
     from . import train as T  # noqa: F401  (fails before the long synth if torch is missing)
     phrase = a.phrase
@@ -274,7 +274,7 @@ def cmd_setup(a):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="aopww", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog="aurora-aopww", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true", help="print the result as JSON")
     sub = ap.add_subparsers(dest="cmd", required=True)
 

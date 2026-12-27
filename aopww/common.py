@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Paths, projects and progress shared by the aopww commands.
+"""Paths, projects and progress shared by the aurora-aopww commands.
 
 A project is one wake word: $AOPWW_HOME/projects/<slug>/ holding project.json (the phrase and its settings),
 state.json (what the last step did, for agents to poll), tts/ (synthetic speech), voice/ (the owner's recordings,
@@ -42,7 +42,7 @@ class Project:
         self.slug = slug(name)
         self.dir = os.path.join(HOME, "projects", self.slug)
         if not os.path.exists(os.path.join(self.dir, "project.json")):
-            raise SystemExit(f"no wake word {self.slug!r}: make it with `aopww new \"<phrase>\"` "
+            raise SystemExit(f"no wake word {self.slug!r}: make it with `aurora-aopww new \"<phrase>\"` "
                              f"(have: {', '.join(list_projects()) or 'none'})")
         self.cfg = json.load(open(os.path.join(self.dir, "project.json")))
 

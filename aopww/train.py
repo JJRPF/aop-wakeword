@@ -220,7 +220,7 @@ def run(project, steps=40000, seed=7, owner_copies=30, kw_frac=0.1, max_fa_per_h
     pos = [x for x in rows if x[0]["kind"] == "pos"]
     neg = [x for x in rows if x[0]["kind"] == "neg"]
     if len(pos) < 200 or len(neg) < 300:
-        raise SystemExit(f"too little speech ({len(pos)} positives, {len(neg)} negatives): run `aopww synth` first")
+        raise SystemExit(f"too little speech ({len(pos)} positives, {len(neg)} negatives): run `aurora-aopww synth` first")
     n_tp, n_tn = max(60, len(pos) // 10), max(150, len(neg) // 10)
     test_pos, train_pos, test_neg, train_neg = pos[:n_tp], pos[n_tp:], neg[:n_tn], neg[n_tn:]
     owner = read_rows(voice_dirs, keys)

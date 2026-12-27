@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-# aop-wakeword: install the wake-word runtime (and the aopww tool) on an Aurora Mac.
+# aop-wakeword: install the wake-word runtime (and the aurora-aopww tool) on an Aurora Mac.
 #
 #   make install-runtime   the listener, its session service and the udev rule: enough to run a model
-#   make install           that and aopww, which makes models (its Python environment: `aopww setup`)
+#   make install           that and aurora-aopww (with aopww alias), which makes models (`aurora-aopww setup`)
 #
 # The listener's second check (see its header) needs numpy and arecord (alsa-utils); without them it is off.
 #
@@ -40,14 +40,17 @@ install-runtime:
 install: install-runtime
 	install -d $(DESTDIR)$(SHAREDIR)/aopww $(DESTDIR)$(SHAREDIR)/bin
 	install -m644 aopww/*.py $(DESTDIR)$(SHAREDIR)/aopww/
-	install -m755 bin/aopww $(DESTDIR)$(SHAREDIR)/bin/aopww
+	install -m755 bin/aurora-aopww $(DESTDIR)$(SHAREDIR)/bin/aurora-aopww
+	ln -sf aurora-aopww $(DESTDIR)$(SHAREDIR)/bin/aopww
 	install -m755 setup.sh $(DESTDIR)$(SHAREDIR)/setup.sh
 	install -m644 README.md $(DESTDIR)$(SHAREDIR)/README.md
 	install -d $(DESTDIR)$(BINDIR)
-	ln -sf $(SHAREDIR)/bin/aopww $(DESTDIR)$(BINDIR)/aopww
+	ln -sfr $(DESTDIR)$(SHAREDIR)/bin/aurora-aopww $(DESTDIR)$(BINDIR)/aurora-aopww
+	ln -sf aurora-aopww $(DESTDIR)$(BINDIR)/aopww
 
 uninstall:
-	rm -f $(DESTDIR)$(BINDIR)/aop-wakeword-listen $(DESTDIR)$(BINDIR)/aop-wake-action $(DESTDIR)$(BINDIR)/aopww \
+	rm -f $(DESTDIR)$(BINDIR)/aop-wakeword-listen $(DESTDIR)$(BINDIR)/aop-wake-action \
+		$(DESTDIR)$(BINDIR)/aurora-aopww $(DESTDIR)$(BINDIR)/aopww \
 		$(DESTDIR)$(USERUNITDIR)/aop-wakeword.service $(DESTDIR)$(UDEVRULESDIR)/70-aop-voicetrigger.rules
 	rm -rf $(DESTDIR)$(SHAREDIR) $(DESTDIR)$(LIBDIR)
 

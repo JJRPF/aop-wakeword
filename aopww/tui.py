@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""aopww tui: watch the wake word work, test it, and build new ones.
+"""aurora-aopww tui: watch the wake word work, test it, and build new ones.
 
 Tabs:
   Live        armed wake word, AOP state, mic level and waveform, spectrogram, the decoder's score against the
@@ -30,7 +30,7 @@ from . import common, device
 from .common import Project, list_projects
 from .stream import Mic, StreamScorer, follow_detections, level_db, spectrogram
 
-AOPWW = os.path.join(common.TOOL, "bin", "aopww")
+AOPWW = os.path.join(common.TOOL, "bin", "aurora-aopww")
 SPEC_COLORS = ["#0b0d17", "#1b1f4a", "#2c2f7a", "#47308f", "#6a2c8f", "#8f2b7d", "#b5355f", "#d64f3b", "#ec7a1c",
                "#f6ad1b", "#f9dc5c", "#fdfbd4"]
 
@@ -184,7 +184,7 @@ def _count_all(p):
 
 # ---------------------------------------------------------------- the app
 class AopwwTui(App):
-    TITLE = "aopww"
+    TITLE = "aurora-aopww"
     CSS = """
     #live-top { height: 3; }
     .box { border: round #3a3f58; padding: 0 1; }
@@ -282,7 +282,7 @@ class AopwwTui(App):
         self.set_interval(5, self.refresh_status)
         self.set_interval(4, self.refresh_words)
         self.set_interval(2, self.refresh_builds)
-        self.log_line("[b]aopww tui[/b] started. Keys: space freeze, s mic source, m hook on/off, +/- threshold "
+        self.log_line("[b]aurora-aopww tui[/b] started. Keys: space freeze, s mic source, m hook on/off, +/- threshold "
                       "view, a apply threshold, n new, b build, i install, x stop listening, r record, t selftest, "
                       "[ ] speaker volume")
 
@@ -704,7 +704,7 @@ class AopwwTui(App):
     def action_apply_thr(self):
         act = device.active()
         if not act or self.view_thr is None:
-            self.log_line("[red]no aopww wake word armed[/red]")
+            self.log_line("[red]no aurora-aopww wake word armed[/red]")
             return
         self.apply_threshold(act["slug"], self.view_thr)
 
@@ -797,7 +797,7 @@ class AopwwTui(App):
         if p and p.poll() is None:
             import signal
             try:
-                os.killpg(p.pid, signal.SIGINT)        # pw-play stops; aopww's finally restores volume and listener
+                os.killpg(p.pid, signal.SIGINT)        # pw-play stops; aurora-aopww's finally restores volume and listener
             except ProcessLookupError:
                 pass
             self.log_line("selftest: stopping...")
@@ -808,7 +808,7 @@ class AopwwTui(App):
     def run_selftest(self):
         s = (device.active() or {}).get("slug")
         if not s:
-            self.call_from_thread(self.log_line, "[red]selftest needs an aopww wake word armed[/red]")
+            self.call_from_thread(self.log_line, "[red]selftest needs an aurora-aopww wake word armed[/red]")
             return
         self.call_from_thread(self.log_line, f"selftest {s}: playing takes through the speakers...")
         p = subprocess.Popen([AOPWW, "selftest", s, "-n", "4", "--json"], stdout=subprocess.PIPE,

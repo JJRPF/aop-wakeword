@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# setup.sh [--system]: the aopww Python environment and Piper voices; with --system, the listener and its session service.
+# setup.sh [--system]: the aurora-aopww Python environment and Piper voices; with --system, the listener and its session service.
 set -eu
 T=$(cd "$(dirname "$0")" && pwd)
 H=${AOPWW_HOME:-$HOME/.local/share/aopww}
@@ -13,8 +13,9 @@ if [ ! -x "$H/venv/bin/python" ]; then
 fi
 VIRTUAL_ENV=$H/venv uv pip install -q --index-strategy unsafe-best-match \
   --extra-index-url https://download.pytorch.org/whl/cpu numpy scipy soundfile torch piper-tts textual
-# A checkout gets its own command; an installed package already has /usr/bin/aopww.
-[ "$(command -v aopww)" = /usr/bin/aopww ] || ln -sf "$T/bin/aopww" "$HOME/.local/bin/aopww"
+# A checkout gets its own commands; an installed package already has /usr/bin/aurora-aopww and /usr/bin/aopww.
+[ "$(command -v aurora-aopww || true)" = /usr/bin/aurora-aopww ] || ln -sf "$T/bin/aurora-aopww" "$HOME/.local/bin/aurora-aopww"
+[ "$(command -v aopww || true)" = /usr/bin/aopww ] || ln -sf "$T/bin/aurora-aopww" "$HOME/.local/bin/aopww"
 
 # Piper voices: eight English voices, several of them multi-speaker (hundreds of speakers in all)
 BASE=https://huggingface.co/rhasspy/piper-voices/resolve/main/en
@@ -36,6 +37,6 @@ if [ "${1:-}" = --system ]; then
   fi
   systemctl --user daemon-reload
   systemctl --user enable --now aop-wakeword.service
-  echo "system: aop-wakeword (session) installed; aopww install NAME gives it a model"
+  echo "system: aop-wakeword (session) installed; aurora-aopww install NAME gives it a model"
 fi
 echo "setup: ok ($H)"
