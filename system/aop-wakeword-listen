@@ -6,10 +6,10 @@ Opens /dev/aop-voicetrigger, gives the AOP the active model and waits. Each dete
 ("detection score=0.94 start=123456 aop_us=789") and runs the action: by default aop-wake-action, which shows
 "Heard" and runs `omarchy-hook wake-word <score> <phrase>`, where any assistant hooks in.
 
-The model is $XDG_RUNTIME_DIR/aopww/active.bin when there is one (aopww install --live-only: until logout), else
-$XDG_DATA_HOME/aopww/active.bin (aopww install), each described by the active.json beside it. Without a model
-nothing listens until one comes. SIGHUP loads the model again (aopww install sends it). While
-$XDG_RUNTIME_DIR/aopww/quiet exists detections are printed but the action is not run (aopww selftest and record).
+The model is $XDG_RUNTIME_DIR/aopww/active.bin when there is one (aurora-aopww install --live-only: until logout), else
+$XDG_DATA_HOME/aopww/active.bin (aurora-aopww install), each described by the active.json beside it. Without a model
+nothing listens until one comes. SIGHUP loads the model again (aurora-aopww install sends it). While
+$XDG_RUNTIME_DIR/aopww/quiet exists detections are printed but the action is not run (aurora-aopww selftest and record).
 Closing the device stops the AOP listening, so stopping this service stops the wake word.
 
 The second check (AOP_WAKEWORD_CHECK): while a model listens and the Mac is awake, the listener records the
@@ -86,7 +86,7 @@ def load_status(fd):
         with open(path, "rb") as f:
             model = f.read()
     except OSError as e:
-        log(f"no model at {path}: not listening (aopww install NAME)")
+        log(f"no model at {path}: not listening (aurora-aopww install NAME)")
         return None, e.errno or errno.ENOENT
     try:
         os.write(fd, model)
@@ -449,7 +449,7 @@ def open_device():
 
 
 def main():
-    # SIGHUP (aopww install, systemctl reload) only wakes the loop below through the wakeup pipe, which then loads
+    # SIGHUP (aurora-aopww install, systemctl reload) only wakes the loop below through the wakeup pipe, which then loads
     # the model itself. Set up first, so that an early SIGHUP does not end the listener.
     wake_r, wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
     signal.set_wakeup_fd(wake_w)

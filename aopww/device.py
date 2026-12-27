@@ -167,7 +167,7 @@ def install(project, boot=True):
     """Give the listener the project's model: at once, and from the next login on unless boot is False."""
     model = project.path("model.bin")
     if not os.path.exists(model):
-        raise SystemExit(f"{project.slug} has no model yet: run `aopww train {project.slug}`")
+        raise SystemExit(f"{project.slug} has no model yet: run `aurora-aopww train {project.slug}`")
     if not kernel_interface():
         raise SystemExit(f"{DEV} is missing: this kernel has no aop_voicetrigger driver")
     meta = json.load(open(project.path("model.json")))

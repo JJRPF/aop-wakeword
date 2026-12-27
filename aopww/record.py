@@ -197,7 +197,7 @@ def session(project, n, source=None, here=False, wait=True, timeout=1800):
     if here or sys.stdin.isatty():
         return session_here(project, n, source)
     out = project.path("voice", time.strftime("%Y%m%d-%H%M%S"))
-    cmd = f"{shlex.quote(os.path.join(TOOL, 'bin', 'aopww'))} record {shlex.quote(project.slug)} --here --takes {n} " \
+    cmd = f"{shlex.quote(os.path.join(TOOL, 'bin', 'aurora-aopww'))} record {shlex.quote(project.slug)} --here --takes {n} " \
           f"--out {shlex.quote(out)}" + (f" --source {shlex.quote(source)}" if source else "")
     term = "xdg-terminal-exec" if subprocess.run(["which", "xdg-terminal-exec"], capture_output=True).returncode == 0 \
         else "foot"

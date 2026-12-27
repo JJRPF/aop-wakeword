@@ -42,7 +42,7 @@ WORDLISTS = ["/usr/share/dict/words", "/usr/share/dict/american-english", "/usr/
 def load_voices():
     files = sorted(glob.glob(os.path.join(VOICES, "*.onnx")))
     if not files:
-        raise SystemExit(f"no Piper voices in {VOICES}: run `aopww setup`")
+        raise SystemExit(f"no Piper voices in {VOICES}: run `aurora-aopww setup`")
     return files
 
 

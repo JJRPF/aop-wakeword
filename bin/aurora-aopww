@@ -1,0 +1,19 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# aurora-aopww (alias: aopww): make and run AOP wake words (see ../README.md). Runs the package in its own Python environment.
+T=$(dirname "$(dirname "$(readlink -f "$0")")")
+H=${AOPWW_HOME:-$HOME/.local/share/aopww}
+PY=$H/venv/bin/python
+if [ ! -x "$PY" ]; then
+  need_venv=1
+  case "${1:-}" in setup|-h|--help) need_venv=0;; esac
+  for arg in "$@"; do
+    case "$arg" in -h|--help) need_venv=0;; esac
+  done
+  if [ "$need_venv" -eq 1 ]; then
+    echo "aurora-aopww: no environment yet: run \`$0 setup\` first" >&2
+    exit 1
+  fi
+  PY=python3
+fi
+PYTHONPATH=$T${PYTHONPATH:+:$PYTHONPATH} exec "$PY" -m aopww "$@"
